@@ -60,6 +60,27 @@ with the program's own status, so it drops into scripts and CI unchanged.
 **Attach to a running process.** `faultline attach 4242` watches a live
 process until it ends. Ctrl-C detaches cleanly.
 
+**Ask a hung process what it is doing.** `faultline snapshot 4242` freezes
+a running process for a moment, then lets it carry on. It reports where
+every thread is, which syscall it is blocked in, and which lock it waits
+for and who holds it. Deadlocks are detected from the locks themselves: a
+glibc mutex records its owner, so the wait-for graph comes from memory,
+with no history needed. `faultline run --timeout 30s ./test` does the
+same for a program that outlives its deadline, then stops it as
+`timeout(1)` would (exit 124), which is useful for hung CI jobs:
+
+```
+$ faultline run --timeout 1s ./deadlock
+faultline ▸ ./deadlock (pid 103362) was still running at its timeout
+── What happened ─────────────────────────────────────────────────────────────────────
+  FAULT   Deadlock: 2 threads each wait for a lock another one holds          inferred
+          thread 103364 (deadlock), in transfer (deadlock.c:15) waits for the lock at
+          0x4030a0, held by thread 103365; thread 103365 (deadlock), in audit
+          (deadlock.c:25) waits for the lock at 0x403060, held by thread 103364. The
+          owners were read from the locks themselves (glibc mutexes record their
+          owner's TID), so the cycle is real; a consistent lock order breaks it.
+```
+
 **Watch the whole machine.** `sudo faultline watch` records every process
 (or only one cgroup, e.g. a systemd service) and writes a report for each
 one that crashes, with no ptrace and no cooperation from the crashing
@@ -89,7 +110,8 @@ or **inferred** (a heuristic; check it).
 | SIGABRT | assertion (expression, function, line), uncaught C++ exception (type, `what()`, throw site), glibc heap corruption, stack-protector failures (naming the function whose buffer overflowed), `_FORTIFY_SOURCE`, Rust panics |
 | SIGFPE, SIGILL, SIGBUS | division by zero vs `INT_MIN / -1` (the divisor read from the register or memory), `ud2` traps, truncated memory-mapped files |
 | SIGPIPE, SIGTERM, SIGKILL | the write that hit the closed pipe and what the fd was; who sent the signal (pid, name, uid) |
-| Non-zero exit | which function called `exit()`, and the last lines of stderr |
+| Non-zero exit | which function called `exit()`, and the last lines of stderr; Go panics (message and faulting function) |
+| Hang (`snapshot`, `--timeout`) | deadlock cycles between threads, read from the locks' owner fields; which thread waits for which; threads that are running rather than waiting (spinners); what each blocked thread waits in |
 | History | the `-1` from a failed `open` used as a descriptor; a descriptor closed by another thread; a fault address inside an earlier `munmap` or `mprotect`; failed `execve` in a child; children killed by signals; failed calls ranked by relevance, with dynamic-loader probing and `EAGAIN` noise filtered out; threads blocked in syscalls, and for how long |
 
 ## How it works
@@ -200,6 +222,8 @@ faultline watch [flags]       record every process; report each crash (root)
   -signals LIST               core (default: crash signals), or e.g. 'core,SIGKILL'
   -threads N, -ring N         ring count and size (default 1024 × 256 events, 41 MiB)
 
+faultline snapshot PID        freeze a running process briefly; report every thread
+faultline run --timeout D …   past the deadline: report what every thread is doing, kill
 faultline show [REPORT.json]  re-render a saved report (default: the latest)
 faultline doctor              check what works here
 ```

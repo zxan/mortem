@@ -32,6 +32,7 @@ const usage = `faultline — a flight recorder for native Linux processes
 Usage:
   faultline run [flags] [--] PROGRAM [ARGS...]   record PROGRAM; explain how it ended
   faultline attach [flags] PID                   watch a running process; explain how it ends
+  faultline snapshot [flags] PID                 what is every thread of a running process doing?
   faultline watch [flags]                        record every process; report each crash (root)
   faultline show [flags] [REPORT.json]           render a saved report (default: the latest)
   faultline doctor                               check what works on this machine
@@ -56,6 +57,8 @@ func main() {
 		err = cmdWatch(os.Args[2:])
 	case "attach":
 		code, err = cmdAttach(os.Args[2:])
+	case "snapshot":
+		err = cmdSnapshot(os.Args[2:])
 	case "doctor":
 		err = cmdDoctor()
 	case "version", "--version":
@@ -131,6 +134,12 @@ func cmdRun(args []string) (int, error) {
 		return code, err
 	}
 	defer tr.close()
+	timedOut := false
+	if tf.timeout > 0 {
+		snap := make(chan struct{}, 1)
+		time.AfterFunc(tf.timeout, func() { timedOut = true; snap <- struct{}{} })
+		tr.cfg.Snap, tr.cfg.AfterSnap, tr.cfg.SnapNote = snap, ptrace.Kill, "timeout"
+	}
 	res, err := ptrace.Run(tr.cfg, append([]string{path}, argv[1:]...), &os.ProcAttr{
 		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}, Env: os.Environ()})
 	if err != nil {
@@ -139,7 +148,42 @@ func cmdRun(args []string) (int, error) {
 	if err := tr.finish(res); err != nil {
 		return 1, err
 	}
+	if timedOut {
+		return 124, nil // as timeout(1)
+	}
 	return exitCode(res.Status), nil
+}
+
+func cmdSnapshot(args []string) error {
+	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
+	var tf traceFlags
+	tf.register(fs)
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr, "Usage: faultline snapshot [flags] PID\n\nFreeze a running process for a moment and report what every thread is doing:\nwhere it is, which syscall it is blocked in, which lock it waits for and\nwho holds it (deadlocks are detected). The process then continues.\n\nFlags:\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return nil
+	}
+	pid, err := strconv.Atoi(fs.Arg(0))
+	if err != nil || pid <= 0 {
+		fs.Usage()
+		return nil
+	}
+	tf.backend = "ptrace" // a snapshot reads state, not history
+	tr, _, err := tf.setup(false)
+	if err != nil {
+		return err
+	}
+	defer tr.close()
+	snap := make(chan struct{}, 1)
+	snap <- struct{}{}
+	tr.cfg.Snap, tr.cfg.AfterSnap, tr.cfg.SnapNote = snap, ptrace.LetGo, "snapshot"
+	res, err := ptrace.Attach(tr.cfg, pid)
+	if err != nil {
+		return err
+	}
+	return tr.finish(res)
 }
 
 func cmdAttach(args []string) (int, error) {
@@ -170,8 +214,9 @@ func cmdAttach(args []string) (int, error) {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	go func() { <-stop; close(detach) }()
+	tr.cfg.Detach = detach
 	fmt.Fprintf(os.Stderr, "faultline: attached to %d (%s); ^C to detach\n", pid, strings.Join(proc.Cmdline(pid), " "))
-	res, err := ptrace.Attach(tr.cfg, pid, detach)
+	res, err := ptrace.Attach(tr.cfg, pid)
 	if err != nil {
 		return 1, err
 	}

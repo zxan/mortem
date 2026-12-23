@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ const (
 	Crash  Reason = iota // fatal signal about to be delivered
 	Exit                 // process is exiting (exit status in ExitCode)
 	Killed               // process died without warning (SIGKILL); history only
+	Hang                 // requested while the process runs (snapshot, timeout)
 )
 
 // Config controls a trace.
@@ -53,7 +55,24 @@ type Config struct {
 	Started func(pid int) error
 	// KeepDeadThreads bounds how many exited threads' rings are kept per process.
 	KeepDeadThreads int
+	// Snap, when it receives, freezes the root process and takes a Hang
+	// snapshot; the process then continues. Closing Detach ends the trace.
+	Snap   <-chan struct{}
+	Detach <-chan struct{}
+	// AfterSnap says what happens after a requested snapshot; SnapNote
+	// says why it was requested.
+	AfterSnap AfterSnap
+	SnapNote  string
 }
+
+// AfterSnap is what a requested snapshot is followed by.
+type AfterSnap uint8
+
+const (
+	Continue AfterSnap = iota // let the process run on
+	LetGo                     // detach (faultline snapshot)
+	Kill                      // kill every traced process (run --timeout)
+)
 
 // Snapshot is the state of one process at a trigger.
 type Snapshot struct {
@@ -73,6 +92,7 @@ type Snapshot struct {
 	// otherwise the Frozen callback supplies it.
 	Events []event.Event
 	Mem    proc.Reader // valid only inside Frozen
+	Note   string      // why a Hang snapshot was taken ("timeout", "snapshot")
 }
 
 // Thread is one thread's state in a snapshot.
@@ -109,8 +129,8 @@ type process struct {
 
 type tracer struct {
 	cfg     Config
-	poll    bool          // attach mode: poll wait4 so a detach request is noticed
-	detach  chan struct{} // closed to ask an attach-mode trace to let go
+	poll    bool        // attach mode: poll wait4, so snapshot and detach requests are noticed
+	kicked  atomic.Bool // run mode: a snapshot was requested by stopping the process
 	threads map[int]*thread
 	procs   map[int]*process
 	root    int
@@ -166,8 +186,7 @@ func Run(cfg Config, argv []string, attr *os.ProcAttr) (*Result, error) {
 	signal.Ignore(syscall.SIGINT, syscall.SIGQUIT)
 	defer signal.Reset(syscall.SIGINT, syscall.SIGQUIT)
 
-	t := &tracer{cfg: cfg, threads: map[int]*thread{}, procs: map[int]*process{},
-		base: time.Now()}
+	t := &tracer{cfg: cfg, threads: map[int]*thread{}, procs: map[int]*process{}, base: time.Now()}
 	t.baseNs = monoNow()
 
 	sysattr := *attr
@@ -199,6 +218,18 @@ func Run(cfg Config, argv []string, attr *os.ProcAttr) (*Result, error) {
 	t.addThread(pid, pid)
 	if err := t.resume(t.threads[pid], 0); err != nil {
 		return nil, err
+	}
+	if cfg.Snap != nil {
+		// Recording needs a blocking wait4 (polling would add latency to
+		// every syscall), so a snapshot request wakes the tracer the way
+		// everything else does: with a stop. The SIGSTOP is recognised and
+		// swallowed in onSignal.
+		go func() {
+			if _, ok := <-cfg.Snap; ok {
+				t.kicked.Store(true)
+				unix.Kill(pid, unix.SIGSTOP)
+			}
+		}()
 	}
 	t.loop()
 	return &t.res, nil
@@ -266,7 +297,10 @@ func (t *tracer) addThread(tid, tgid int) *thread {
 // tgid fail although the other threads' memory is intact.
 func (t *tracer) memOf(tid int) proc.Mem { return proc.Mem{Pid: tid} }
 
-var errDetach = errors.New("ptrace: detach requested")
+var (
+	errDetach = errors.New("ptrace: detach requested")
+	errSnap   = errors.New("ptrace: snapshot requested")
+)
 
 func (t *tracer) next() (int, unix.WaitStatus, error) {
 	if len(t.pending) > 0 {
@@ -287,8 +321,10 @@ func (t *tracer) next() (int, unix.WaitStatus, error) {
 			return p, ws, err
 		}
 		select {
-		case <-t.detach:
+		case <-t.cfg.Detach:
 			return 0, 0, errDetach
+		case <-t.cfg.Snap:
+			return 0, 0, errSnap
 		case <-time.After(delay):
 		}
 		if delay < 20*time.Millisecond {
@@ -305,6 +341,10 @@ func (t *tracer) loop() {
 				t.letGo()
 				return
 			}
+			if errors.Is(err, errSnap) {
+				t.manual()
+				continue
+			}
 			if errors.Is(err, unix.ECHILD) {
 				return
 			}
@@ -320,7 +360,7 @@ func (t *tracer) loop() {
 // SECCOMP_RET_TRACE would make the selected syscalls fail with ENOSYS, so
 // detaching would break the process. Attach therefore catches crashes but
 // records history only through another recorder (eBPF).
-func Attach(cfg Config, pid int, detach chan struct{}) (*Result, error) {
+func Attach(cfg Config, pid int) (*Result, error) {
 	if cfg.KeepDeadThreads == 0 {
 		cfg.KeepDeadThreads = 16
 	}
@@ -328,7 +368,7 @@ func Attach(cfg Config, pid int, detach chan struct{}) (*Result, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	t := &tracer{cfg: cfg, threads: map[int]*thread{}, procs: map[int]*process{},
-		base: time.Now(), poll: true, detach: detach, root: pid}
+		base: time.Now(), poll: true, root: pid}
 	t.baseNs = monoNow()
 	t.procs[pid] = &process{argv: proc.Cmdline(pid)}
 	opts := optSysGood | optFork | optVfork | optClone | optExec | optExit
@@ -362,6 +402,68 @@ func Attach(cfg Config, pid int, detach chan struct{}) (*Result, error) {
 	}
 	t.loop()
 	return &t.res, nil
+}
+
+// manual freezes the root process on request and takes a Hang snapshot.
+func (t *tracer) manual() {
+	th := t.threads[t.root]
+	if th == nil {
+		for _, o := range t.threads { // the leader is gone: any thread will do
+			if o.tgid == t.root && !o.exiting {
+				th = o
+				break
+			}
+		}
+	}
+	if th == nil || t.isPending(th.tid) || interrupt(th.tid) != nil {
+		return
+	}
+	// Bounded, like the freeze itself: a thread in an uninterruptible wait
+	// is snapshotted without registers rather than hanging the tracer.
+	for deadline := time.Now().Add(250 * time.Millisecond); time.Now().Before(deadline); time.Sleep(200 * time.Microsecond) {
+		var ws unix.WaitStatus
+		p, err := unix.Wait4(th.tid, &ws, unix.WALL|unix.WNOHANG, nil)
+		if p == 0 && err == nil {
+			continue
+		}
+		if err != nil || !ws.Stopped() {
+			if err == nil {
+				t.pending = append(t.pending, stop{th.tid, ws})
+			}
+			return
+		}
+		if ptraceEvent(ws) != eventStop {
+			t.pending = append(t.pending, stop{th.tid, ws})
+		}
+		break
+	}
+	t.manualFrom(th)
+}
+
+// manualFrom takes a Hang snapshot with th, which is stopped, as the trigger.
+func (t *tracer) manualFrom(th *thread) {
+	p := t.procs[th.tgid]
+	if p == nil {
+		return
+	}
+	snapped := p.snapped
+	t.snapshot(th, Hang, nil, 0, t.now())
+	if n := len(t.res.Snapshots); n > 0 {
+		t.res.Snapshots[n-1].Note = t.cfg.SnapNote
+	}
+	p.snapped = snapped // a hang snapshot does not preclude a crash report
+	if !t.isPending(th.tid) {
+		t.resume(th, 0)
+	}
+	switch t.cfg.AfterSnap {
+	case LetGo:
+		t.letGo()
+	case Kill:
+		for tgid := range t.procs {
+			t.procs[tgid].snapped = true // being killed: not a finding
+			unix.Kill(tgid, unix.SIGKILL)
+		}
+	}
 }
 
 // letGo detaches from every thread, delivering any signal that was caught
@@ -594,6 +696,10 @@ func (t *tracer) onEventStop(th *thread, sig unix.Signal) {
 }
 
 func (t *tracer) onSignal(th *thread, sig int) {
+	if sig == int(unix.SIGSTOP) && th.tgid == t.root && t.kicked.CompareAndSwap(true, false) {
+		t.manualFrom(th) // our own wake-up call: snapshot, and swallow it
+		return
+	}
 	ts := t.now()
 	si, err := getSiginfo(th.tid)
 	if err == nil && th.ring != nil {

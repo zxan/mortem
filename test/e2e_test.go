@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -509,5 +510,45 @@ func TestSentSignalIsNotAFault(t *testing.T) {
 	}
 	if f := reps[0].Findings[0]; f.ID != "signal.term" || !strings.Contains(f.Detail, "sent by the process itself") {
 		t.Errorf("a SIGSEGV sent with kill should be reported as sent, got %+v", f)
+	}
+}
+
+func checkDeadlock(t *testing.T, r *report.Report) {
+	t.Helper()
+	f := find(r, "hang.deadlock")
+	if f == nil {
+		t.Fatalf("no deadlock finding: %v", ids(r))
+	}
+	for _, want := range []string{"transfer (deadlock.c:", "audit (deadlock.c:"} {
+		if !strings.Contains(f.Detail, want) {
+			t.Errorf("deadlock should name %q: %s", want, f.Detail)
+		}
+	}
+}
+
+func TestTimeoutFindsDeadlock(t *testing.T) {
+	reps, code := run(t, compile(t, "deadlock.c"), "--timeout", "1s")
+	if code != 124 || len(reps) != 1 || reps[0].Trigger.Kind != "hang" {
+		t.Fatalf("want one hang report and exit 124, got exit %d, %d reports", code, len(reps))
+	}
+	checkDeadlock(t, reps[0])
+}
+
+func TestSnapshotFindsDeadlock(t *testing.T) {
+	canAttach(t)
+	target := startReady(t, compile(t, "deadlock.c"))
+	defer func() { target.Process.Kill(); target.Wait() }()
+	time.Sleep(300 * time.Millisecond) // let both threads take their first lock
+	reps, code := run2(t, "snapshot", fmt.Sprint(target.Process.Pid))
+	if code != 0 || len(reps) != 1 {
+		t.Fatalf("snapshot: exit %d, %d reports", code, len(reps))
+	}
+	checkDeadlock(t, reps[0])
+	// The snapshot must leave the process as it was: alive, and detached.
+	if err := target.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Errorf("target gone after the snapshot: %v", err)
+	}
+	if st, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", target.Process.Pid)); strings.Contains(string(st), "TracerPid:\t") && !strings.Contains(string(st), "TracerPid:\t0") {
+		t.Errorf("target still traced after the snapshot")
 	}
 }

@@ -59,6 +59,8 @@ func Run(r *report.Report, ctx Context) []report.Finding {
 		a.exit()
 	case "killed":
 		a.killed()
+	case "hang":
+		a.hang()
 	}
 	a.fdChains()
 	a.memoryChains()
@@ -798,16 +800,134 @@ func (a *analyzer) suspects() {
 	}
 }
 
-// blocked describes threads stuck in syscalls.
+// blocked describes threads stuck in syscalls: from the recorded in-flight
+// call when there is history (with its duration), else from the registers.
 func (a *analyzer) blocked() {
 	for _, t := range a.r.Threads {
-		if t.Trigger || t.InFlight < 0 || t.InFlight >= len(a.r.Events) {
+		if t.Trigger && a.r.Trigger.Kind != "hang" {
 			continue
 		}
-		e := &a.r.Events[t.InFlight]
-		a.add(report.Finding{ID: "context.blocked", Kind: "context", Basis: report.Observed, Score: int(-e.T / 1_000_000),
-			Title:  fmt.Sprintf("Thread %d (%s) has been blocked in %s for %s", t.TID, t.Name, e.Name, dur(-e.T)),
-			Detail: e.Text, Events: []int{t.InFlight}})
+		switch {
+		case t.InFlight >= 0 && t.InFlight < len(a.r.Events):
+			e := &a.r.Events[t.InFlight]
+			a.add(report.Finding{ID: "context.blocked", Kind: "context", Basis: report.Observed, Score: int(-e.T / 1_000_000),
+				Title:  fmt.Sprintf("Thread %d (%s) has been blocked in %s for %s", t.TID, t.Name, e.Name, dur(-e.T)),
+				Detail: e.Text + " " + a.threadWhere(&t), Events: []int{t.InFlight}})
+		case t.Blocked != nil:
+			a.add(report.Finding{ID: "context.blocked", Kind: "context", Basis: report.Observed,
+				Title:  fmt.Sprintf("Thread %d (%s) is blocked in %s", t.TID, t.Name, t.Blocked.Syscall),
+				Detail: a.threadWhere(&t)})
+		}
+	}
+}
+
+// threadWhere says, in a sentence, where a thread is in the program.
+func (a *analyzer) threadWhere(t *report.Thread) string {
+	for i := range t.Frames {
+		if f := &t.Frames[i]; f.User && !runtimeFrame(f.Func) {
+			return "It is in " + frameText(f) + "."
+		}
+	}
+	for i := range t.Frames {
+		if f := &t.Frames[i]; f.Func != "" {
+			return "It is in " + frameText(f) + "."
+		}
+	}
+	return ""
+}
+
+// hang explains a snapshot of a live process: lock cycles first, then who
+// waits for whom, then threads that are running rather than waiting.
+func (a *analyzer) hang() {
+	byTID := map[int]*report.Thread{}
+	waits := map[int]int{}
+	for i := range a.r.Threads {
+		t := &a.r.Threads[i]
+		byTID[t.TID] = t
+		if t.Blocked != nil && t.Blocked.Owner != 0 && t.Blocked.Owner != t.TID {
+			waits[t.TID] = t.Blocked.Owner
+		}
+	}
+	desc := func(tid int) string {
+		t := byTID[tid]
+		s := fmt.Sprintf("thread %d", tid)
+		if t != nil && t.Name != "" {
+			s += " (" + t.Name + ")"
+		}
+		if t != nil {
+			if w := a.threadWhere(t); w != "" {
+				s += ", in " + strings.TrimSuffix(strings.TrimPrefix(w, "It is in "), ".")
+			}
+		}
+		return s
+	}
+	tids := make([]int, 0, len(waits))
+	for tid := range waits {
+		tids = append(tids, tid)
+	}
+	sort.Ints(tids)
+	inCycle := map[int]bool{}
+	for _, start := range tids {
+		if inCycle[start] {
+			continue
+		}
+		pos := map[int]int{}
+		var path []int
+		for cur := start; ; {
+			if i, ok := pos[cur]; ok {
+				cycle := path[i:]
+				var parts []string
+				for k, tid := range cycle {
+					inCycle[tid] = true
+					next := cycle[(k+1)%len(cycle)]
+					f := byTID[tid].Blocked.Futex
+					parts = append(parts, fmt.Sprintf("%s waits for the lock at %s, held by thread %d", desc(tid), f, next))
+				}
+				a.add(report.Finding{ID: "hang.deadlock", Kind: "fault", Basis: report.Inferred, Score: 100,
+					Title:  fmt.Sprintf("Deadlock: %d threads each wait for a lock another one holds", len(cycle)),
+					Detail: strings.Join(parts, "; ") + ". The owners were read from the locks themselves (glibc mutexes record their owner's TID), so the cycle is real; a consistent lock order breaks it."})
+				break
+			}
+			owner, ok := waits[cur]
+			if !ok {
+				break
+			}
+			pos[cur] = len(path)
+			path = append(path, cur)
+			cur = owner
+		}
+	}
+	for _, tid := range tids {
+		if inCycle[tid] {
+			continue
+		}
+		owner := waits[tid]
+		state := "running"
+		if o := byTID[owner]; o != nil && o.Blocked != nil {
+			state = "itself blocked in " + o.Blocked.Syscall
+		}
+		a.add(report.Finding{ID: "hang.lockwait", Kind: "cause", Basis: report.Inferred, Score: 50,
+			Title:  fmt.Sprintf("Thread %d waits for a lock held by thread %d", tid, owner),
+			Detail: fmt.Sprintf("%s waits on the futex at %s; the lock's owner field names %s, which is %s.", desc(tid), byTID[tid].Blocked.Futex, desc(owner), state)})
+	}
+	running, blocked := 0, 0
+	for _, t := range a.r.Threads {
+		if t.Blocked != nil {
+			blocked++
+		} else if t.Registers != nil {
+			running++
+			a.add(report.Finding{ID: "hang.running", Kind: "context", Basis: report.Observed, Score: 40,
+				Title:  fmt.Sprintf("Thread %d (%s) was running, not waiting", t.TID, t.Name),
+				Detail: a.threadWhere(&t) + " A thread that is running in a hung process is spinning: a busy loop, or a retry that never succeeds."})
+		}
+	}
+	title := "Snapshot of the running process"
+	if a.r.Trigger.Code == "timeout" {
+		title = "Still running at the timeout"
+	}
+	if len(inCycle) == 0 {
+		a.add(report.Finding{ID: "hang", Kind: "fault", Basis: report.Observed, Score: 10,
+			Title: title, Detail: fmt.Sprintf("%d thread(s): %d blocked in a syscall, %d running.", len(a.r.Threads), blocked, running)})
 	}
 }
 

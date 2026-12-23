@@ -52,7 +52,7 @@ type Report struct {
 
 // Trigger is why the report exists.
 type Trigger struct {
-	Kind     string    `json:"kind"` // "signal", "exit", "killed"
+	Kind     string    `json:"kind"` // "signal", "exit", "killed", "hang"
 	Signal   string    `json:"signal,omitempty"`
 	SigNo    int       `json:"signo,omitempty"`
 	Code     string    `json:"code,omitempty"` // si_code name, e.g. SEGV_MAPERR
@@ -120,6 +120,18 @@ type Thread struct {
 	Frames    []Frame        `json:"frames,omitempty"`
 	// InFlight is the index of the syscall the thread is blocked in, or -1.
 	InFlight int `json:"in_flight"`
+	// Blocked describes the syscall the thread was in when frozen, read
+	// from its registers (so it is known even without a recorded history).
+	Blocked *Blocked `json:"blocked,omitempty"`
+}
+
+// Blocked is a thread's in-progress syscall at the snapshot.
+type Blocked struct {
+	Syscall string `json:"syscall"`
+	Futex   *Hex   `json:"futex,omitempty"` // the futex word it waits on
+	// Owner is the thread holding the lock the futex belongs to, when the
+	// lock records it (glibc mutexes and PI futexes do).
+	Owner int `json:"owner,omitempty"`
 }
 
 // Frame is one stack frame, symbolized.
@@ -212,6 +224,11 @@ func (r *Report) Headline() string {
 		return fmt.Sprintf("%s (pid %d) exited with status %d", name, r.Process.Pid, *t.ExitCode)
 	case "killed":
 		return fmt.Sprintf("%s (pid %d) was killed by %s", name, r.Process.Pid, t.Signal)
+	case "hang":
+		if t.Code == "timeout" {
+			return fmt.Sprintf("%s (pid %d) was still running at its timeout", name, r.Process.Pid)
+		}
+		return fmt.Sprintf("%s (pid %d): snapshot of the running process", name, r.Process.Pid)
 	}
 	return name
 }

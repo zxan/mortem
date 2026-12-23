@@ -4,6 +4,7 @@
 package forensic
 
 import (
+	"encoding/binary"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,7 @@ type Session struct {
 // capture is what must be read while the process is stopped.
 type capture struct {
 	stacks  map[int][]unwind.Frame
+	blocked map[int]*report.Blocked
 	code    []byte
 	operand []byte
 	vdso    *symbol.File
@@ -46,7 +48,7 @@ func NewSession(rec report.Recorder) *Session {
 
 // Frozen is a ptrace.Config.Frozen callback.
 func (s *Session) Frozen(snap *ptrace.Snapshot) {
-	c := &capture{stacks: map[int][]unwind.Frame{}}
+	c := &capture{stacks: map[int][]unwind.Frame{}, blocked: map[int]*report.Blocked{}}
 	for i := range snap.Maps {
 		if m := &snap.Maps[i]; m.Path == "[vdso]" {
 			b := make([]byte, m.End-m.Start)
@@ -56,9 +58,18 @@ func (s *Session) Frozen(snap *ptrace.Snapshot) {
 		}
 	}
 	uw := s.unwinder(snap.Maps, snap.Mem, c.vdso)
+	tids := map[int]bool{}
+	for _, t := range snap.Threads {
+		tids[t.TID] = true
+	}
 	for _, t := range snap.Threads {
 		if !t.RegsOK {
 			continue
+		}
+		// A crashing or exiting thread is not "in" a syscall in any useful
+		// sense; in a hang snapshot every thread's wait matters.
+		if b := blockedIn(&t.Regs, snap.Mem, tids); b != nil && (!t.Trigger || snap.Reason == ptrace.Hang) {
+			c.blocked[t.TID] = b
 		}
 		c.stacks[t.TID] = uw.Unwind(Regs(&t.Regs), MaxFrames)
 		if t.Trigger {
@@ -87,6 +98,35 @@ func (s *Session) file(m *proc.Mapping, vdso *symbol.File) *symbol.File {
 		return nil
 	}
 	return f
+}
+
+// blockedIn reads which syscall a frozen thread is in from its registers,
+// and for a futex wait, which thread holds the lock: a PI futex stores its
+// owner's TID in the futex word, a glibc mutex 8 bytes after it. A candidate
+// owner is believed only if it is a thread of this process.
+func blockedIn(g *unix.PtraceRegs, mem proc.Reader, tids map[int]bool) *report.Blocked {
+	nr := int64(g.Orig_rax)
+	if nr < 0 || nr >= int64(sys.Max) {
+		return nil
+	}
+	b := &report.Blocked{Syscall: sys.Name(int(nr))}
+	op := g.Rsi & 0x7f
+	if nr == unix.SYS_FUTEX && (op == 0 || op == 9 || op == 6 || op == 13) && mem != nil {
+		f := report.Hex(g.Rdi)
+		b.Futex = &f
+		var w [12]byte
+		if n, _ := mem.ReadAt(w[:], int64(g.Rdi)); n == len(w) {
+			word := int(binary.LittleEndian.Uint32(w[:]) & 0x3fffffff)
+			owner := int(int32(binary.LittleEndian.Uint32(w[8:])))
+			switch {
+			case (op == 6 || op == 13) && tids[word]:
+				b.Owner = word
+			case tids[owner]:
+				b.Owner = owner
+			}
+		}
+	}
+	return b
 }
 
 // readOperand reads the memory the faulting instruction refers to, when that
@@ -181,6 +221,7 @@ func (s *Session) Report(snap *ptrace.Snapshot) *report.Report {
 			th.Registers = regMap(&t.Regs)
 		}
 		th.Frames = s.symbolize(c.stacks[t.TID], snap.Maps, snap.Exe, c.vdso)
+		th.Blocked = c.blocked[t.TID]
 		for i := len(r.Events) - 1; i >= 0; i-- {
 			if r.Events[i].TID == t.TID {
 				if r.Events[i].InFlight {
@@ -245,6 +286,8 @@ func trigger(snap *ptrace.Snapshot) report.Trigger {
 		ws := unix.WaitStatus(snap.ExitCode)
 		t.Kind, t.SigNo = "killed", int(ws.Signal())
 		t.Signal = sys.SignalName(t.SigNo)
+	case ptrace.Hang:
+		t.Kind, t.Code = "hang", snap.Note
 	}
 	return t
 }

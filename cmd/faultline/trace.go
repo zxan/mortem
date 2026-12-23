@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/zxan/faultline/internal/bpfrec"
 	"github.com/zxan/faultline/internal/event"
@@ -22,6 +23,7 @@ type traceFlags struct {
 	capture  int
 	save     string
 	quiet    bool
+	timeout  time.Duration
 }
 
 func (f *traceFlags) register(fs *flag.FlagSet) {
@@ -32,6 +34,9 @@ func (f *traceFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&f.capture, "capture", 256, "bytes of each payload (paths, buffers) to keep (ptrace; ebpf always keeps 256)")
 	fs.StringVar(&f.save, "save", "", "directory for JSON reports (default: $XDG_STATE_HOME/faultline)")
 	fs.BoolVar(&f.quiet, "q", false, "do not print the report; only save it")
+	if fs.Name() == "run" {
+		fs.DurationVar(&f.timeout, "timeout", 0, "if the program is still running after this long, report what every thread is doing, then kill it (exit 124)")
+	}
 	f.out.register(fs)
 }
 
