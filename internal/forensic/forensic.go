@@ -64,7 +64,7 @@ func (s *Session) Frozen(snap *ptrace.Snapshot) {
 		if t.Trigger {
 			c.code = make([]byte, 16)
 			n, _ := snap.Mem.ReadAt(c.code, int64(t.Regs.Rip))
-			c.code = c.code[:n]
+			c.code = c.code[:max(0, min(n, len(c.code)))]
 			c.operand = readOperand(c.code, &t.Regs, snap.Mem)
 		}
 	}

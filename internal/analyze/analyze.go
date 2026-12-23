@@ -84,6 +84,12 @@ func (a *analyzer) add(f report.Finding) { a.out = append(a.out, f) }
 
 func (a *analyzer) signal() {
 	t := a.r.Trigger
+	// A fault signal sent with kill(2) or raise(3) is not a fault: there is
+	// no faulting instruction and no address.
+	if sys.Synchronous(t.SigNo) && sys.FromUser(t.CodeNum) {
+		a.terminated()
+		return
+	}
 	switch t.Signal {
 	case "SIGSEGV":
 		a.segv()
@@ -751,7 +757,7 @@ func (a *analyzer) suspects() {
 			continue
 		}
 		s := suspicion(e)
-		if s <= 0 || a.probeBurst(i) {
+		if s < 20 || a.probeBurst(i) { // optional probes are never a cause on their own
 			continue
 		}
 		// A failure the thread made many calls after is less likely to be
@@ -900,7 +906,7 @@ func suspicion(e *report.Event) int {
 	if len(e.Args) > 0 && (e.Name == "open" || e.Name == "access" || e.Name == "stat" || e.Name == "readlink" || e.Name == "execve") {
 		path = e.Args[0]
 	}
-	for _, probe := range []string{"/etc/ld.so", "glibc-hwcaps", "/lib64/", "/usr/lib", "/lib/", "/tls/", "/haswell/", "/x86_64/", "/proc/sys/", "locale", "/usr/share/zoneinfo", "gconv"} {
+	for _, probe := range []string{"/dev/tty", "/etc/ld.so", "glibc-hwcaps", "/lib64/", "/usr/lib", "/lib/", "/tls/", "/haswell/", "/x86_64/", "/proc/sys/", "locale", "/usr/share/zoneinfo", "gconv"} {
 		if strings.Contains(path, probe) {
 			return 0
 		}

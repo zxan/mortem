@@ -261,7 +261,10 @@ func (t *tracer) addThread(tid, tgid int) *thread {
 	return th
 }
 
-func (t *tracer) memOf(tgid int) proc.Mem { return proc.Mem{Pid: tgid} }
+// memOf reads memory through a specific thread: once a process's leader has
+// exited (pthread_exit, or first to go in an exit_group), reads through the
+// tgid fail although the other threads' memory is intact.
+func (t *tracer) memOf(tid int) proc.Mem { return proc.Mem{Pid: tid} }
 
 var errDetach = errors.New("ptrace: detach requested")
 
@@ -465,7 +468,7 @@ func (t *tracer) onSeccomp(th *thread) {
 	s := sys.Lookup(int(si.Nr))
 	ts := t.now()
 	if th.ring.Enter(ts, int(si.Nr), si.Args) {
-		if caps, ok := capture(t.memOf(th.tgid), s, si.Args, 0, false, t.cfg.Geometry.MaxCap); ok {
+		if caps, ok := capture(t.memOf(th.tid), s, si.Args, 0, false, t.cfg.Geometry.MaxCap); ok {
 			th.ring.Capture(caps)
 		}
 	}
@@ -483,7 +486,7 @@ func (t *tracer) onSyscallStop(th *thread) {
 	var si sysInfo
 	if err := syscallInfo(th.tid, &si); err == nil && si.Op == infoExit && th.inSys && th.ring != nil {
 		ret := int64(si.Nr)
-		if caps, ok := capture(t.memOf(th.tgid), sys.Lookup(th.nr), th.args, ret, true, t.cfg.Geometry.MaxCap); ok {
+		if caps, ok := capture(t.memOf(th.tid), sys.Lookup(th.nr), th.args, ret, true, t.cfg.Geometry.MaxCap); ok {
 			th.ring.Capture(caps)
 		}
 		th.ring.Exit(t.now(), ret)
@@ -559,10 +562,15 @@ func (t *tracer) onExit(th *thread) {
 		}
 		th.ring.Push(ts, event.ThreadExit, [6]uint64{uint64(code)}, nil)
 	}
+	// Exit reports are about the program the user ran, and about the moment
+	// it decided to end: the thread whose exit_group is ending it. A thread
+	// leaving with exit(2), or killed by another's exit_group, is not that.
 	p := t.procs[th.tgid]
-	if p != nil && !p.snapped && status.Exited() {
+	if p != nil && !p.snapped && status.Exited() && th.tgid == t.root {
+		var regs unix.PtraceRegs
 		code := status.ExitStatus()
-		if t.cfg.Policy == Always || (t.cfg.Policy == OnFailure && code != 0) {
+		if (t.cfg.Policy == Always || (t.cfg.Policy == OnFailure && code != 0)) &&
+			unix.PtraceGetRegs(th.tid, &regs) == nil && regs.Orig_rax == unix.SYS_EXIT_GROUP {
 			t.snapshot(th, Exit, nil, int(status), ts)
 		}
 	}
@@ -674,7 +682,7 @@ func (t *tracer) snapshot(th *thread, why Reason, si *Siginfo, exitStatus int, m
 	p := t.procs[tgid]
 	p.snapped = true
 	s := &Snapshot{Reason: why, Pid: tgid, TID: th.tid, Signal: si, ExitCode: exitStatus,
-		Mono: mono, Wall: time.Now(), Mem: t.memOf(tgid)}
+		Mono: mono, Wall: time.Now(), Mem: t.memOf(th.tid)}
 
 	var others []*thread
 	for _, o := range t.threads {
@@ -688,36 +696,65 @@ func (t *tracer) snapshot(th *thread, why Reason, si *Siginfo, exitStatus int, m
 			interrupted[o.tid] = true
 		}
 	}
+	// Wait for the interrupted threads to stop, with a deadline: a thread in
+	// an uninterruptible wait (a vfork parent whose child is parked in one
+	// of our own stops, say) cannot stop, and must not hang the tracer.
 	stopped := map[int]bool{th.tid: true}
+	waiting := map[int]bool{}
 	for _, o := range others {
-		if !interrupted[o.tid] {
-			continue
+		if interrupted[o.tid] {
+			waiting[o.tid] = true
 		}
-		_, ws, err := wait4(o.tid)
-		if err != nil {
-			continue
+	}
+	for deadline := time.Now().Add(250 * time.Millisecond); len(waiting) > 0 && time.Now().Before(deadline); {
+		progress := false
+		for tid := range waiting {
+			var ws unix.WaitStatus
+			p, err := unix.Wait4(tid, &ws, unix.WALL|unix.WNOHANG, nil)
+			if p == 0 && err == nil {
+				continue
+			}
+			progress = true
+			delete(waiting, tid)
+			if err != nil {
+				continue
+			}
+			if ws.Stopped() {
+				stopped[tid] = true
+			}
+			if !(ws.Stopped() && ptraceEvent(ws) == eventStop) {
+				// Some other stop (or an exit) won the race with our interrupt:
+				// handle it after the snapshot. The interrupt stays pending and
+				// surfaces later as a stray PTRACE_EVENT_STOP.
+				t.pending = append(t.pending, stop{tid, ws})
+				interrupted[tid] = false
+			}
 		}
-		if ws.Stopped() {
-			stopped[o.tid] = true
+		if !progress {
+			time.Sleep(200 * time.Microsecond)
 		}
-		if !(ws.Stopped() && ptraceEvent(ws) == eventStop) {
-			// Some other stop (or an exit) won the race with our interrupt:
-			// handle it after the snapshot. The interrupt stays pending and
-			// surfaces later as a stray PTRACE_EVENT_STOP.
-			t.pending = append(t.pending, stop{o.tid, ws})
-			interrupted[o.tid] = false
+	}
+	for tid := range waiting {
+		interrupted[tid] = false // still running: it will report its stop later
+		if th := t.threads[tid]; th != nil {
+			th.fresh = false
 		}
 	}
 	for _, pd := range t.pending {
 		stopped[pd.tid] = stopped[pd.tid] || pd.ws.Stopped()
 	}
 
-	s.Argv = proc.Cmdline(tgid)
-	s.Exe = proc.Link(tgid, "exe")
-	s.Cwd = proc.Link(tgid, "cwd")
-	s.Status, _ = proc.ReadStatus(fmt.Sprintf("/proc/%d/status", tgid))
-	s.Maps, _ = proc.ReadMaps(tgid)
-	s.FDs = proc.FDs(tgid)
+	// Process-wide state, read through the triggering thread (see memOf).
+	via := th.tid
+	s.Argv = proc.Cmdline(via)
+	s.Exe = proc.Link(via, "exe")
+	s.Cwd = proc.Link(via, "cwd")
+	s.Status, _ = proc.ReadStatus(fmt.Sprintf("/proc/%d/status", via))
+	s.Maps, _ = proc.ReadMaps(via)
+	s.FDs = proc.FDs(via)
+	if len(s.Argv) == 0 {
+		s.Argv = t.procs[tgid].argv
+	}
 	tids := []int{th.tid}
 	for _, o := range others {
 		tids = append(tids, o.tid)
@@ -735,7 +772,16 @@ func (t *tracer) snapshot(th *thread, why Reason, si *Siginfo, exitStatus int, m
 	}
 	s.Events = t.history(tgid)
 	if t.cfg.Frozen != nil {
-		t.cfg.Frozen(s)
+		// A bug in the analysis must not take the traced program down with
+		// faultline: report it and carry on with what was captured.
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					fmt.Fprintf(os.Stderr, "faultline: internal error while capturing pid %d: %v\n", tgid, r)
+				}
+			}()
+			t.cfg.Frozen(s)
+		}()
 	}
 	s.Mem = nil
 	t.res.Snapshots = append(t.res.Snapshots, s)

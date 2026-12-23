@@ -139,7 +139,11 @@ func (t *tracing) finish(res *ptrace.Result) error {
 		if snap.Reason == ptrace.Killed && snap.Events == nil {
 			t.history(snap) // nothing to freeze, but the kernel kept the rings
 		}
-		r := t.sess.Report(snap)
+		r, err := t.report(snap)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "faultline:", err)
+			continue
+		}
 		file, serr := saveReport(dir, r)
 		if !t.f.quiet {
 			if err := t.f.out.render(r); err != nil {
@@ -154,4 +158,14 @@ func (t *tracing) finish(res *ptrace.Result) error {
 		}
 	}
 	return nil
+}
+
+// report builds a report, containing any internal panic to this snapshot.
+func (t *tracing) report(snap *ptrace.Snapshot) (r *report.Report, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("internal error while reporting on pid %d: %v", snap.Pid, p)
+		}
+	}()
+	return t.sess.Report(snap), nil
 }

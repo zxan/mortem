@@ -476,3 +476,35 @@ func TestGoPanic(t *testing.T) {
 		t.Errorf("the failed open of the config should be a cause: %v", ids(reps[0]))
 	}
 }
+
+func TestProcessTrees(t *testing.T) {
+	// One report for the program the user ran; none for its children's
+	// ordinary non-zero exits; threads spawning children must not hang.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reps, code := run(t, compile(t, "spawnmany.c"), "--report", "always")
+		if code != 0 || len(reps) != 1 || !strings.HasSuffix(reps[0].Process.Exe, "spawnmany") {
+			t.Errorf("spawnmany --report always: exit %d, %d reports", code, len(reps))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("tracer hung on threads spawning children")
+	}
+	reps, _ := run2(t, "run", "/bin/sh", "-c", "ls /nonexistent 2>/dev/null; true")
+	if len(reps) != 0 {
+		t.Errorf("a child's failing exit inside a script should not be reported: %d reports", len(reps))
+	}
+}
+
+func TestSentSignalIsNotAFault(t *testing.T) {
+	reps, code := run(t, compile(t, "selfkill.c"))
+	if code != 139 || len(reps) != 1 {
+		t.Fatalf("exit %d, %d reports", code, len(reps))
+	}
+	if f := reps[0].Findings[0]; f.ID != "signal.term" || !strings.Contains(f.Detail, "sent by the process itself") {
+		t.Errorf("a SIGSEGV sent with kill should be reported as sent, got %+v", f)
+	}
+}

@@ -63,15 +63,17 @@ func FromCrash(c *bpfrec.Crash, rings []*event.Ring) *ptrace.Snapshot {
 
 	// Read what /proc still has, first: the process may vanish any moment.
 	// A zombie's /proc files read fine but empty: alive means "has a map".
-	maps, err := proc.ReadMaps(pid)
+	// Read through the crashing thread: the leader may already be gone.
+	via := int(c.Tid)
+	maps, err := proc.ReadMaps(via)
 	alive := err == nil && len(maps) > 0
 	if alive {
 		s.Maps = maps
-		s.Argv = proc.Cmdline(pid)
-		s.Exe = proc.Link(pid, "exe")
-		s.Cwd = proc.Link(pid, "cwd")
-		s.Status, _ = proc.ReadStatus(fmt.Sprintf("/proc/%d/status", pid))
-		s.FDs = proc.FDs(pid)
+		s.Argv = proc.Cmdline(via)
+		s.Exe = proc.Link(via, "exe")
+		s.Cwd = proc.Link(via, "cwd")
+		s.Status, _ = proc.ReadStatus(fmt.Sprintf("/proc/%d/status", via))
+		s.FDs = proc.FDs(via)
 		if len(s.Argv) == 0 && s.Exe != "" {
 			s.Argv = []string{s.Exe}
 		}
@@ -101,7 +103,7 @@ func FromCrash(c *bpfrec.Crash, rings []*event.Ring) *ptrace.Snapshot {
 		{base: regs.Rip, data: c.Code16[:]},
 	}}
 	if alive {
-		mem.live = proc.Mem{Pid: pid}
+		mem.live = proc.Mem{Pid: via}
 	}
 	s.Mem = mem
 	return s

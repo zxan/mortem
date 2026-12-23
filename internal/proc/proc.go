@@ -238,6 +238,9 @@ func (m Mem) ReadAt(p []byte, addr int64) (int, error) {
 	if err == nil && n == len(p) {
 		return n, nil
 	}
+	if n < 0 {
+		n = 0 // the raw syscall's -1
+	}
 	f, ferr := os.Open(fmt.Sprintf("/proc/%d/mem", m.Pid))
 	if ferr != nil {
 		if err == nil {
@@ -246,7 +249,11 @@ func (m Mem) ReadAt(p []byte, addr int64) (int, error) {
 		return n, err
 	}
 	defer f.Close()
-	return f.ReadAt(p, addr)
+	got, err := f.ReadAt(p, addr)
+	if got < 0 {
+		got = 0
+	}
+	return got, err
 }
 
 // CString reads a NUL-terminated string of at most max bytes. trunc reports
