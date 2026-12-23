@@ -76,7 +76,7 @@ type outputFlags struct {
 }
 
 func (o *outputFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&o.format, "format", "text", "report format: text (on stderr) or json (on stdout)")
+	fs.StringVar(&o.format, "format", "text", "report format: text (on stderr), json or html (on stdout)")
 	fs.StringVar(&o.color, "color", "auto", "colorize text: auto, always, never")
 	fs.IntVar(&o.width, "width", 0, "text width (default: terminal width)")
 	fs.IntVar(&o.events, "events", 24, "events to show in the text report")
@@ -86,6 +86,8 @@ func (o *outputFlags) render(r *report.Report) error {
 	switch o.format {
 	case "json":
 		return r.WriteJSON(os.Stdout)
+	case "html":
+		return r.WriteHTML(os.Stdout)
 	case "text":
 		color := o.color == "always" || (o.color == "auto" && isTTY(2) && os.Getenv("NO_COLOR") == "")
 		width := o.width

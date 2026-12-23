@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root {
+  --bg: #fbfbfa; --fg: #1d1f23; --muted: #6b7079; --line: #e3e4e6; --panel: #ffffff;
+  --fault: #c4302b; --cause: #b7791f; --ctx: #2f6f9f; --ok: #3d7d4f; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --hl: #fff4d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #141518; --fg: #e4e5e7; --muted: #8b9099; --line: #2a2c31; --panel: #1b1d21;
+    --fault: #ef6b64; --cause: #e0a94a; --ctx: #6fb0e0; --ok: #6cc184; --hl: #3a3220; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 60px; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 34px 0 10px; }
+.meta { color: var(--muted); font-size: 13px; }
+.meta code, td code { font-family: var(--mono); font-size: 12.5px; }
+.finding { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--ctx); border-radius: 6px; padding: 10px 14px; margin: 8px 0; }
+.finding.fault { border-left-color: var(--fault); } .finding.cause { border-left-color: var(--cause); }
+.finding .t { font-weight: 600; } .finding .d { margin-top: 3px; color: var(--fg); opacity: .9; }
+.tag { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; margin-right: 8px; }
+.tag.fault { color: var(--fault); } .tag.cause { color: var(--cause); } .tag.context { color: var(--ctx); }
+.basis { float: right; font-size: 12px; color: var(--muted); }
+.cite { font-size: 12px; color: var(--muted); margin-top: 4px; } .cite a { color: inherit; }
+#lanes { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 0; overflow-x: auto; }
+#lanes svg { display: block; }
+.controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 10px 0; font-size: 13px; }
+.controls input[type=search] { padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--fg); min-width: 240px; }
+.controls select { padding: 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--fg); }
+table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+th, td { text-align: left; padding: 4px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--bg); position: sticky; top: 0; }
+td.n { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; color: var(--muted); text-align: right; }
+td.x { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+tr.fail td.x { color: var(--fault); } tr.sig td.x { color: var(--ctx); } tr.inflight td.x { color: var(--cause); }
+tr.cited td { background: var(--hl); } tr.target td { outline: 2px solid var(--cause); }
+.wrap { max-height: 560px; overflow: auto; border-radius: 6px; }
+.thread { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; margin: 8px 0; }
+.thread .h { font-weight: 600; } .thread .s { color: var(--muted); font-size: 13px; }
+.frames { font-family: var(--mono); font-size: 12.5px; margin: 6px 0 0; padding: 0; list-style: none; }
+.frames li { padding: 1px 0; } .frames .u { font-weight: 600; } .frames .loc { color: var(--ctx); } .frames .mod { color: var(--muted); }
+.frames .inl { color: var(--muted); font-style: italic; }
+pre.out { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; max-height: 320px; overflow: auto; }
+details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.tip { position: fixed; pointer-events: none; background: var(--fg); color: var(--bg); font-family: var(--mono); font-size: 12px; padding: 4px 7px; border-radius: 4px; max-width: 640px; display: none; z-index: 10; }
+footer { margin-top: 40px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+<h1 id="headline"></h1>
+<div class="meta" id="meta"></div>
+
+<h2>What happened</h2>
+<div id="findings"></div>
+
+<h2>Timeline</h2>
+<div id="lanes"></div>
+<div class="controls">
+  <input type="search" id="q" placeholder="filter events (e.g. openat, ENOENT, /etc)">
+  <select id="tid"><option value="">all threads</option></select>
+  <label><input type="checkbox" id="failed"> failures only</label>
+  <span class="meta" id="count"></span>
+</div>
+<div class="wrap"><table>
+  <thead><tr><th style="text-align:right">time</th><th>thread</th><th>event</th><th style="text-align:right">duration</th></tr></thead>
+  <tbody id="events"></tbody>
+</table></div>
+
+<h2>Threads</h2>
+<div id="threads"></div>
+
+<div id="output-sec"><h2>Last output</h2><pre class="out" id="output"></pre></div>
+
+<h2>Process</h2>
+<div id="process"></div>
+
+<footer>Generated by faultline. Findings marked <em>observed</em> are read from the process or the kernel; <em>inferred</em> ones are heuristics.</footer>
+</main>
+<div class="tip" id="tip"></div>
+<script type="application/json" id="report">{{REPORT}}</script>
+<script>
+(function () {
+  "use strict";
+  var r = JSON.parse(document.getElementById("report").textContent);
+  var $ = function (id) { return document.getElementById(id); };
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function dur(ns) {
+    ns = Math.abs(ns);
+    if (ns < 1e3) return ns + "ns";
+    if (ns < 1e6) return (ns / 1e3).toFixed(1) + "µs";
+    if (ns < 1e9) return (ns / 1e6).toFixed(2) + "ms";
+    return (ns / 1e9).toFixed(2) + "s";
+  }
+  function rel(t) { return t >= 0 ? "0" : "−" + dur(-t); }
+  function base(p) { return p ? p.split("/").pop() : ""; }
+
+  // Header
+  var t = r.trigger, argv = r.process.argv || [], name = argv[0] || "process";
+  var head = name + " (pid " + r.process.pid + ") ";
+  if (t.kind === "signal") head += "died from " + t.signal + (t.code ? " (" + t.code + ")" : "");
+  else if (t.kind === "exit") head += "exited with status " + t.exit_code;
+  else head += "was killed by " + t.signal;
+  $("headline").textContent = head;
+  var meta = new Date(t.time).toLocaleString();
+  if (t.addr) meta += " · fault address " + t.addr;
+  $("meta").textContent = meta;
+  if (t.instruction) { $("meta").append(" · at "); $("meta").append(el("code", null, t.instruction)); }
+  $("meta").append(" · recorder: " + r.recorder.backend);
+
+  // Findings
+  var cited = {};
+  (r.findings || []).forEach(function (f) {
+    var box = el("div", "finding " + f.kind);
+    var b = el("span", "basis", f.basis);
+    box.append(b, el("span", "tag " + f.kind, f.kind), el("span", "t", f.title));
+    if (f.detail) box.append(el("div", "d", f.detail));
+    if (f.events && f.events.length) {
+      var c = el("div", "cite", "events: ");
+      f.events.forEach(function (i, k) {
+        if (f.kind !== "context") cited[i] = true;
+        var a = el("a", null, "#" + i); a.href = "#e" + i;
+        a.onclick = function (ev) { ev.preventDefault(); show(i); };
+        if (k) c.append(", ");
+        c.append(a);
+      });
+      box.append(c);
+    }
+    $("findings").append(box);
+  });
+  if (!(r.findings || []).length) $("findings").textContent = "No findings.";
+
+  // Swimlanes: one row per thread on a shared time axis.
+  var evs = r.events || [];
+  var tids = []; evs.forEach(function (e) { if (tids.indexOf(e.tid) < 0) tids.push(e.tid); });
+  var t0 = evs.length ? evs[0].t : -1, span = Math.max(1, -t0);
+  var W = Math.max(900, $("lanes").clientWidth - 2), L = 90, R = 16, H = 22;
+  var svgNS = "http://www.w3.org/2000/svg";
+  var svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("width", W); svg.setAttribute("height", tids.length * H + 26);
+  var x = function (tt) { return L + (W - L - R) * (tt - t0) / span; };
+  var css = getComputedStyle(document.documentElement);
+  var col = { fail: css.getPropertyValue("--fault"), sig: css.getPropertyValue("--ctx"), ok: css.getPropertyValue("--muted"), fly: css.getPropertyValue("--cause") };
+  tids.forEach(function (tid, row) {
+    var y = row * H + 4;
+    var label = document.createElementNS(svgNS, "text");
+    label.setAttribute("x", 6); label.setAttribute("y", y + 14); label.setAttribute("font-size", "11");
+    label.setAttribute("fill", col.ok); label.textContent = "tid " + tid + (tid === t.tid ? " ✖" : "");
+    svg.append(label);
+    var line = document.createElementNS(svgNS, "line");
+    line.setAttribute("x1", L); line.setAttribute("x2", W - R); line.setAttribute("y1", y + 10); line.setAttribute("y2", y + 10);
+    line.setAttribute("stroke", css.getPropertyValue("--line")); svg.append(line);
+  });
+  evs.forEach(function (e, i) {
+    var row = tids.indexOf(e.tid), y = row * H + 4;
+    var c = e.errno && e.errno.indexOf("ERESTART") ? col.fail : e.kind !== "syscall" ? col.sig : e.in_flight ? col.fly : col.ok;
+    var x0 = x(e.t), w = Math.max(2, (W - L - R) * (e.dur_ns || 0) / span);
+    var rect = document.createElementNS(svgNS, "rect");
+    rect.setAttribute("x", x0); rect.setAttribute("y", y + (c === col.ok ? 5 : 2));
+    rect.setAttribute("width", Math.min(w, W - R - x0 + 1)); rect.setAttribute("height", c === col.ok ? 10 : 16);
+    rect.setAttribute("fill", c); rect.setAttribute("opacity", c === col.ok ? .45 : .95); rect.style.cursor = "pointer";
+    rect.onmousemove = function (ev) { var tip = $("tip"); tip.textContent = rel(e.t) + "  " + e.text; tip.style.display = "block"; tip.style.left = (ev.clientX + 12) + "px"; tip.style.top = (ev.clientY + 12) + "px"; };
+    rect.onmouseleave = function () { $("tip").style.display = "none"; };
+    rect.onclick = function () { show(i); };
+    svg.append(rect);
+  });
+  var axis = document.createElementNS(svgNS, "text");
+  axis.setAttribute("x", L); axis.setAttribute("y", tids.length * H + 20); axis.setAttribute("font-size", "11"); axis.setAttribute("fill", col.ok);
+  axis.textContent = rel(t0) + " … 0 (" + dur(span) + " recorded)";
+  svg.append(axis);
+  $("lanes").append(svg);
+
+  // Event table
+  tids.forEach(function (tid) { var o = el("option", null, "tid " + tid); o.value = tid; $("tid").append(o); });
+  function render() {
+    var q = $("q").value.toLowerCase(), tid = $("tid").value, failed = $("failed").checked;
+    var body = $("events"); body.textContent = "";
+    var n = 0;
+    evs.forEach(function (e, i) {
+      if (tid && String(e.tid) !== tid) return;
+      if (failed && !(e.errno && e.errno.indexOf("ERESTART"))) return;
+      if (q && e.text.toLowerCase().indexOf(q) < 0) return;
+      n++;
+      var tr = el("tr"); tr.id = "e" + i;
+      if (e.errno && e.errno.indexOf("ERESTART")) tr.className = "fail";
+      else if (e.kind !== "syscall") tr.className = "sig";
+      else if (e.in_flight) tr.className = "inflight";
+      if (cited[i]) tr.className += " cited";
+      var text = e.text + (e.count > 1 ? "  ×" + e.count : "");
+      tr.append(el("td", "n", rel(e.t)), el("td", "n", e.tid), el("td", "x", text), el("td", "n", e.dur_ns ? dur(e.dur_ns) : ""));
+      body.append(tr);
+    });
+    $("count").textContent = n + " of " + evs.length + " events";
+  }
+  function show(i) {
+    $("q").value = ""; $("tid").value = ""; $("failed").checked = false; render();
+    var row = $("e" + i); if (!row) return;
+    document.querySelectorAll("tr.target").forEach(function (x) { x.classList.remove("target"); });
+    row.classList.add("target"); row.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+  ["q", "tid", "failed"].forEach(function (id) { $(id).addEventListener("input", render); });
+  render();
+  var wrap = document.querySelector(".wrap");
+  wrap.scrollTop = wrap.scrollHeight; // the end of the history is what matters
+
+  // Threads
+  (r.threads || []).forEach(function (th) {
+    var box = el("div", "thread");
+    var h = el("div", "h", (th.trigger ? "✖ " : "") + "thread " + th.tid + (th.name ? " (" + th.name + ")" : ""));
+    box.append(h);
+    var st = th.state || "";
+    if (th.in_flight >= 0 && evs[th.in_flight]) st = "in " + evs[th.in_flight].text + " for " + dur(-evs[th.in_flight].t);
+    if (st) box.append(el("div", "s", st));
+    var ul = el("ul", "frames");
+    (th.frames || []).forEach(function (f, k) {
+      var li = el("li");
+      var fn = el("span", f.user ? "u" : null, "#" + k + "  " + (f.func || "??") + (f.offset && !f.file ? "+0x" + f.offset.toString(16) : ""));
+      li.append(fn);
+      if (f.inline) li.append(el("span", "inl", "  [inlined]"));
+      if (f.file) li.append(el("span", "loc", "  " + base(f.file) + ":" + f.line));
+      li.append(el("span", "mod", "  " + (base(f.module) || f.pc) + (f.how === "fp" || f.how === "badpc" ? " (" + f.how + ")" : "")));
+      ul.append(li);
+    });
+    box.append(ul);
+    $("threads").append(box);
+  });
+
+  // Output
+  var out = (r.output || []).map(function (o) { return o.text; }).join("");
+  if (out) $("output").textContent = out; else $("output-sec").style.display = "none";
+
+  // Process details
+  var p = $("process");
+  var dl = el("div", "meta");
+  dl.append(el("div", null, "command: " + argv.join(" ")));
+  if (r.process.exe) dl.append(el("div", null, "executable: " + r.process.exe + (r.process.build_id ? " (build-id " + r.process.build_id + ")" : "")));
+  if (r.process.cwd) dl.append(el("div", null, "cwd: " + r.process.cwd));
+  dl.append(el("div", null, "recorder: " + r.recorder.backend + ", " + r.recorder.ring_events + " events per thread, syscalls: " + r.recorder.syscalls));
+  p.append(dl);
+  if ((r.fds || []).length) {
+    var d = el("details"); d.append(el("summary", null, r.fds.length + " open file descriptors"));
+    var pre = el("pre", "out"); pre.textContent = r.fds.map(function (f) { return f.fd + "\t" + f.target; }).join("\n");
+    d.append(pre); p.append(d);
+  }
+  if ((r.maps || []).length) {
+    var d2 = el("details"); d2.append(el("summary", null, r.maps.length + " memory mappings"));
+    var pre2 = el("pre", "out"); pre2.textContent = r.maps.map(function (m) { return m.start + "-" + m.end + " " + m.perms + " " + (m.path || ""); }).join("\n");
+    d2.append(pre2); p.append(d2);
+  }
+})();
+</script>
+</body>
+</html>
