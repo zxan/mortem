@@ -1,5 +1,5 @@
 /* The classic lock-order inversion: each thread takes one mutex and waits
- * for the other's. 'faultline snapshot' or 'run --timeout' should name the
+ * for the other's. 'mortem snapshot' or 'run --timeout' should name the
  * cycle. */
 #include <pthread.h>
 #include <stdio.h>

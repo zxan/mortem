@@ -87,7 +87,7 @@ func ParseMaps(b []byte) (Maps, error) {
 	return ms, sc.Err()
 }
 
-// Status holds the fields of /proc/pid/status faultline uses.
+// Status holds the fields of /proc/pid/status mortem uses.
 type Status struct {
 	Name           string
 	State          string

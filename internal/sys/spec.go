@@ -1,4 +1,4 @@
-// Package sys is faultline's knowledge of the Linux x86-64 syscall ABI: names,
+// Package sys is mortem's knowledge of the Linux x86-64 syscall ABI: names,
 // argument types, what payload to capture for each call, and how to print it.
 //
 // One table drives everything. The recorders (ptrace and eBPF) read the capture
@@ -114,7 +114,7 @@ type Spec struct {
 	Known bool
 }
 
-// Max is one past the largest syscall number faultline knows.
+// Max is one past the largest syscall number mortem knows.
 const Max = len(amd64Names)
 
 var specs [Max]Spec

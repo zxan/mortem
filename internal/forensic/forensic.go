@@ -12,20 +12,20 @@ import (
 	"golang.org/x/arch/x86/x86asm"
 	"golang.org/x/sys/unix"
 
-	"github.com/zxan/faultline/internal/analyze"
-	"github.com/zxan/faultline/internal/event"
-	"github.com/zxan/faultline/internal/proc"
-	"github.com/zxan/faultline/internal/ptrace"
-	"github.com/zxan/faultline/internal/report"
-	"github.com/zxan/faultline/internal/symbol"
-	"github.com/zxan/faultline/internal/sys"
-	"github.com/zxan/faultline/internal/unwind"
+	"github.com/zxan/mortem/internal/analyze"
+	"github.com/zxan/mortem/internal/event"
+	"github.com/zxan/mortem/internal/proc"
+	"github.com/zxan/mortem/internal/ptrace"
+	"github.com/zxan/mortem/internal/report"
+	"github.com/zxan/mortem/internal/symbol"
+	"github.com/zxan/mortem/internal/sys"
+	"github.com/zxan/mortem/internal/unwind"
 )
 
 // MaxFrames bounds each thread's unwound stack.
 const MaxFrames = 128
 
-// Session builds reports for one faultline run.
+// Session builds reports for one mortem run.
 type Session struct {
 	Cache    *symbol.Cache
 	Recorder report.Recorder
@@ -196,7 +196,7 @@ func (s *Session) Report(snap *ptrace.Snapshot) *report.Report {
 	if c == nil {
 		c = &capture{}
 	}
-	r := &report.Report{Schema: report.Schema, Tool: "faultline", Recorder: s.Recorder}
+	r := &report.Report{Schema: report.Schema, Tool: "mortem", Recorder: s.Recorder}
 	r.Trigger = trigger(snap)
 	r.Process = report.Process{Pid: snap.Pid, Exe: snap.Exe, Argv: snap.Argv, Cwd: snap.Cwd, UID: snap.Status.UID}
 	if snap.Exe != "" {

@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 var geo = Geometry{Events: 8, Arena: 64, MaxCap: 16}

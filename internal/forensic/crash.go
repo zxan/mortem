@@ -14,10 +14,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/zxan/faultline/internal/bpfrec"
-	"github.com/zxan/faultline/internal/event"
-	"github.com/zxan/faultline/internal/proc"
-	"github.com/zxan/faultline/internal/ptrace"
+	"github.com/zxan/mortem/internal/bpfrec"
+	"github.com/zxan/mortem/internal/event"
+	"github.com/zxan/mortem/internal/proc"
+	"github.com/zxan/mortem/internal/ptrace"
 )
 
 // region is a block of process memory captured at the crash.
@@ -200,7 +200,7 @@ func mountPoints() []string {
 }
 
 // ResolvePaths rewrites the eBPF recorder's exec paths, which are relative
-// to the root of the file's mount ("/zxan/bin/app" for /home/zxan/bin/app
+// to the root of the file's mount ("/me/bin/app" for /home/me/bin/app
 // on a separate /home mount), into real paths, checked by inode.
 func ResolvePaths(evs []event.Event) {
 	var mps []string

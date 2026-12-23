@@ -1,12 +1,12 @@
-/* Minimal kernel types for faultline's BPF recorder.
+/* Minimal kernel types for mortem's BPF recorder.
  *
  * Only the fields the recorder touches are declared. preserve_access_index
  * makes every access a CO-RE relocation, resolved against the running
  * kernel's BTF at load time, so field offsets need not match any particular
  * kernel build.
  */
-#ifndef __FAULTLINE_VMLINUX_H__
-#define __FAULTLINE_VMLINUX_H__
+#ifndef __MORTEM_VMLINUX_H__
+#define __MORTEM_VMLINUX_H__
 
 typedef unsigned char __u8;
 typedef signed char __s8;

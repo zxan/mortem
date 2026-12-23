@@ -12,11 +12,11 @@ import (
 
 	"github.com/cilium/ebpf/ringbuf"
 
-	"github.com/zxan/faultline/internal/bpfrec"
-	"github.com/zxan/faultline/internal/event"
-	"github.com/zxan/faultline/internal/forensic"
-	"github.com/zxan/faultline/internal/report"
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/bpfrec"
+	"github.com/zxan/mortem/internal/event"
+	"github.com/zxan/mortem/internal/forensic"
+	"github.com/zxan/mortem/internal/report"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 // Signals that end a process with a core dump: the crashes.
@@ -26,7 +26,7 @@ func cmdWatch(args []string) error {
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	var (
 		out     outputFlags
-		dir     = fs.String("dir", "", "directory for reports (default: /var/lib/faultline as root, else $XDG_STATE_HOME/faultline)")
+		dir     = fs.String("dir", "", "directory for reports (default: /var/lib/mortem as root, else $XDG_STATE_HOME/mortem)")
 		signals = fs.String("signals", "core", "fatal signals to report: core (crashes), or a list like 'core,SIGKILL,SIGTERM'")
 		cgroup  = fs.String("cgroup", "", "only record processes in this cgroup2 directory (e.g. /sys/fs/cgroup/system.slice/nginx.service)")
 		threads = fs.Int("threads", 1024, "thread rings kept system-wide (preallocated; least recently used evicted)")
@@ -35,7 +35,7 @@ func cmdWatch(args []string) error {
 	)
 	out.register(fs)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, "Usage: faultline watch [flags]\n\nRecord every process on the system and report each one that crashes.\nNeeds root (or CAP_BPF and CAP_PERFMON).\n\nFlags:\n")
+		fmt.Fprint(os.Stderr, "Usage: mortem watch [flags]\n\nRecord every process on the system and report each one that crashes.\nNeeds root (or CAP_BPF and CAP_PERFMON).\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -64,7 +64,7 @@ func cmdWatch(args []string) error {
 	if *dir == "" {
 		*dir = stateDir()
 		if os.Geteuid() == 0 && os.Getenv("XDG_STATE_HOME") == "" {
-			*dir = "/var/lib/faultline"
+			*dir = "/var/lib/mortem"
 		}
 	}
 	geo := event.Geometry{Events: *ring, Arena: 16384, MaxCap: bpfrec.Cap}
@@ -86,7 +86,7 @@ func cmdWatch(args []string) error {
 	if *cgroup != "" {
 		scope = "processes in " + *cgroup
 	}
-	fmt.Fprintf(os.Stderr, "faultline: recording %s (%d events/thread, %d threads, %d MiB); reports go to %s\n",
+	fmt.Fprintf(os.Stderr, "mortem: recording %s (%d events/thread, %d threads, %d MiB); reports go to %s\n",
 		scope, geo.Events, *threads, geo.Size()**threads>>20, *dir)
 
 	sess := forensic.NewSession(report.Recorder{Backend: "ebpf", RingEvents: geo.Events, Syscalls: "all"})
@@ -101,14 +101,14 @@ func cmdWatch(args []string) error {
 		}
 		c, err := bpfrec.ParseCrash(rr.RawSample)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "faultline:", err)
+			fmt.Fprintln(os.Stderr, "mortem:", err)
 			continue
 		}
 		rings, _ := rec.Rings(int(c.Tgid))
 		snap := forensic.FromCrash(c, rings)
 		sess.Frozen(snap)
 		r := sess.Report(snap)
-		r.Recorder.Notes = append(r.Recorder.Notes, "captured system-wide by faultline watch")
+		r.Recorder.Notes = append(r.Recorder.Notes, "captured system-wide by mortem watch")
 		file, serr := saveReport(*dir, r)
 		if *verbose {
 			out.render(r)

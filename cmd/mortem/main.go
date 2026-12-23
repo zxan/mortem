@@ -1,4 +1,4 @@
-// Command faultline is a flight recorder for native Linux processes: it
+// Command mortem is a flight recorder for native Linux processes: it
 // records what a program does, and when the program crashes (or fails), it
 // explains what happened from the recorded history and the frozen process.
 package main
@@ -19,26 +19,26 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/zxan/faultline/internal/proc"
-	"github.com/zxan/faultline/internal/ptrace"
-	"github.com/zxan/faultline/internal/report"
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/proc"
+	"github.com/zxan/mortem/internal/ptrace"
+	"github.com/zxan/mortem/internal/report"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 var version = "0.1.0-dev"
 
-const usage = `faultline — a flight recorder for native Linux processes
+const usage = `mortem — a flight recorder for native Linux processes
 
 Usage:
-  faultline run [flags] [--] PROGRAM [ARGS...]   record PROGRAM; explain how it ended
-  faultline attach [flags] PID                   watch a running process; explain how it ends
-  faultline snapshot [flags] PID                 what is every thread of a running process doing?
-  faultline watch [flags]                        record every process; report each crash (root)
-  faultline show [flags] [REPORT.json]           render a saved report (default: the latest)
-  faultline doctor                               check what works on this machine
-  faultline version
+  mortem run [flags] [--] PROGRAM [ARGS...]   record PROGRAM; explain how it ended
+  mortem attach [flags] PID                   watch a running process; explain how it ends
+  mortem snapshot [flags] PID                 what is every thread of a running process doing?
+  mortem watch [flags]                        record every process; report each crash (root)
+  mortem show [flags] [REPORT.json]           render a saved report (default: the latest)
+  mortem doctor                               check what works on this machine
+  mortem version
 
-Run 'faultline run -h' or 'faultline show -h' for flags.
+Run 'mortem run -h' or 'mortem show -h' for flags.
 `
 
 func main() {
@@ -62,15 +62,15 @@ func main() {
 	case "doctor":
 		err = cmdDoctor()
 	case "version", "--version":
-		fmt.Println("faultline", version)
+		fmt.Println("mortem", version)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:
-		fmt.Fprintf(os.Stderr, "faultline: unknown command %q\n\n%s", os.Args[1], usage)
+		fmt.Fprintf(os.Stderr, "mortem: unknown command %q\n\n%s", os.Args[1], usage)
 		code = 2
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "faultline:", err)
+		fmt.Fprintln(os.Stderr, "mortem:", err)
 		if code == 0 {
 			code = 1
 		}
@@ -114,7 +114,7 @@ func cmdRun(args []string) (int, error) {
 	var tf traceFlags
 	tf.register(fs)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, "Usage: faultline run [flags] [--] PROGRAM [ARGS...]\n\nFlags:\n")
+		fmt.Fprint(os.Stderr, "Usage: mortem run [flags] [--] PROGRAM [ARGS...]\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -159,7 +159,7 @@ func cmdSnapshot(args []string) error {
 	var tf traceFlags
 	tf.register(fs)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, "Usage: faultline snapshot [flags] PID\n\nFreeze a running process for a moment and report what every thread is doing:\nwhere it is, which syscall it is blocked in, which lock it waits for and\nwho holds it (deadlocks are detected). The process then continues.\n\nFlags:\n")
+		fmt.Fprint(os.Stderr, "Usage: mortem snapshot [flags] PID\n\nFreeze a running process for a moment and report what every thread is doing:\nwhere it is, which syscall it is blocked in, which lock it waits for and\nwho holds it (deadlocks are detected). The process then continues.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -191,7 +191,7 @@ func cmdAttach(args []string) (int, error) {
 	var tf traceFlags
 	tf.register(fs)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, "Usage: faultline attach [flags] PID\n\nWatch a running process until it exits (or ^C, which detaches cleanly).\nCrashes are always caught; history needs the eBPF backend (root).\n\nFlags:\n")
+		fmt.Fprint(os.Stderr, "Usage: mortem attach [flags] PID\n\nWatch a running process until it exits (or ^C, which detaches cleanly).\nCrashes are always caught; history needs the eBPF backend (root).\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -208,14 +208,14 @@ func cmdAttach(args []string) (int, error) {
 	}
 	defer tr.close()
 	if tr.br == nil {
-		fmt.Fprintln(os.Stderr, "faultline: no eBPF recorder (needs root): crashes will be caught, but without history")
+		fmt.Fprintln(os.Stderr, "mortem: no eBPF recorder (needs root): crashes will be caught, but without history")
 	}
 	detach := make(chan struct{})
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	go func() { <-stop; close(detach) }()
 	tr.cfg.Detach = detach
-	fmt.Fprintf(os.Stderr, "faultline: attached to %d (%s); ^C to detach\n", pid, strings.Join(proc.Cmdline(pid), " "))
+	fmt.Fprintf(os.Stderr, "mortem: attached to %d (%s); ^C to detach\n", pid, strings.Join(proc.Cmdline(pid), " "))
 	res, err := ptrace.Attach(tr.cfg, pid)
 	if err != nil {
 		return 1, err
@@ -283,10 +283,10 @@ func nextPow2(n int) int {
 
 func stateDir() string {
 	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
-		return filepath.Join(d, "faultline")
+		return filepath.Join(d, "mortem")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "faultline")
+	return filepath.Join(home, ".local", "state", "mortem")
 }
 
 func saveReport(dir string, r *report.Report) (string, error) {
@@ -311,7 +311,7 @@ func cmdShow(args []string) error {
 	var out outputFlags
 	out.register(fs)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, "Usage: faultline show [flags] [REPORT.json]\n\nFlags:\n")
+		fmt.Fprint(os.Stderr, "Usage: mortem show [flags] [REPORT.json]\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

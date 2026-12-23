@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
-/* faultline's in-kernel flight recorder.
+/* mortem's in-kernel flight recorder.
  *
  * Every recorded thread owns a ring in BPF task-local storage: allocated on
  * first use, freed by the kernel with the task. Syscall and lifecycle
  * tracepoints append fixed 96-byte records plus payloads (paths, buffers,
- * socket addresses) to it. Nothing crosses to userspace until faultline
+ * socket addresses) to it. Nothing crosses to userspace until mortem
  * reads the rings of a frozen process, so the steady-state cost is the
  * tracepoint program itself: no context switches, no wakeups, no copies.
  *
@@ -85,7 +85,7 @@ const volatile __u32 ev_mask = 0;
 const volatile __u32 arena_mask = 0;
 const volatile __u32 arena_off = 0;
 const volatile bool watch_all = false;
-/* Watch mode: never record faultline itself; optionally only one cgroup;
+/* Watch mode: never record mortem itself; optionally only one cgroup;
  * which fatal signals produce a crash record. */
 const volatile __u32 self_tgid = 0;
 const volatile bool use_cgroup = false;

@@ -57,9 +57,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) error {
 
 	head := r.Headline()
 	if r.Trigger.Kind == "exit" && *r.Trigger.ExitCode == 0 {
-		p("%s %s\n", st.grn("faultline ▸"), st.bold(head))
+		p("%s %s\n", st.grn("mortem ▸"), st.bold(head))
 	} else {
-		p("%s %s\n", st.red("faultline ▸"), st.bold(head))
+		p("%s %s\n", st.red("mortem ▸"), st.bold(head))
 	}
 	meta := r.Trigger.Time.Format("2006-01-02 15:04:05.000")
 	if r.Trigger.Addr != nil {

@@ -1,4 +1,4 @@
-// Package e2e runs the faultline binary against small C/C++ programs that
+// Package e2e runs the mortem binary against small C/C++ programs that
 // fail in known ways and checks what the report says about them.
 package e2e
 
@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zxan/faultline/internal/report"
+	"github.com/zxan/mortem/internal/report"
 )
 
 var (
-	bin  string // the faultline binary under test
+	bin  string // the mortem binary under test
 	work string // compiled test programs
 )
 
@@ -31,12 +31,12 @@ func TestMain(m *testing.M) {
 		}
 	}
 	var err error
-	work, err = os.MkdirTemp("", "faultline-e2e-")
+	work, err = os.MkdirTemp("", "mortem-e2e-")
 	if err != nil {
 		panic(err)
 	}
-	bin = filepath.Join(work, "faultline")
-	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/faultline").CombinedOutput(); err != nil {
+	bin = filepath.Join(work, "mortem")
+	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/mortem").CombinedOutput(); err != nil {
 		fmt.Printf("build failed: %v\n%s", err, out)
 		os.Exit(1)
 	}
@@ -63,20 +63,20 @@ func compile(t *testing.T, src string, flags ...string) string {
 	return out
 }
 
-// run executes 'faultline run' on a program and returns its reports and
+// run executes 'mortem run' on a program and returns its reports and
 // exit code.
 func run(t *testing.T, prog string, extra ...string) ([]*report.Report, int) {
 	t.Helper()
 	return run2(t, "run", append(extra, prog)...)
 }
 
-// run2 executes a faultline subcommand; the last argument is its target.
+// run2 executes a mortem subcommand; the last argument is its target.
 func run2(t *testing.T, sub string, rest ...string) ([]*report.Report, int) {
 	t.Helper()
 	args := []string{sub, "--format", "json", "--save", filepath.Join(work, "reports")}
-	// FAULTLINE_BACKEND=ebpf runs the whole suite against the eBPF recorder
+	// MORTEM_BACKEND=ebpf runs the whole suite against the eBPF recorder
 	// (needs root; see scripts/vmtest.sh).
-	if b := os.Getenv("FAULTLINE_BACKEND"); b != "" {
+	if b := os.Getenv("MORTEM_BACKEND"); b != "" {
 		args = append(args, "--backend", b)
 	}
 	args = append(args, rest...)
@@ -150,7 +150,7 @@ func trigger(r *report.Report) *report.Thread {
 type scenario struct {
 	src    string
 	flags  []string
-	code   int      // expected exit status of faultline (the program's)
+	code   int      // expected exit status of mortem (the program's)
 	fault  string   // expected first finding
 	causes []string // findings that must be present
 	match  []string // regexps that must match the fault's or a cause's text
@@ -159,7 +159,7 @@ type scenario struct {
 
 var scenarios = []scenario{
 	{src: "cfgnull.c", code: 139, fault: "segv.null", causes: []string{"cause.failed-call"},
-		match: []string{`fgets`, `cfgnull\.c:10`, `faultline-test\.conf`}},
+		match: []string{`fgets`, `cfgnull\.c:10`, `mortem-test\.conf`}},
 	{src: "ebadf.c", code: 139, fault: "segv.null", causes: []string{"cause.unchecked-fd"},
 		match: []string{`openat failed with ENOENT, and its -1 was used`, `0x5, 5 bytes past NULL`}},
 	{src: "closerace.c", code: 139, fault: "segv.null", causes: []string{"cause.use-after-close"},
@@ -269,7 +269,7 @@ func TestCleanRunHasNoReport(t *testing.T) {
 	}
 }
 
-// TestUnwindMatchesGDB compares faultline's stack for optimized code (no frame
+// TestUnwindMatchesGDB compares mortem's stack for optimized code (no frame
 // pointers, inlined calls) with gdb's.
 func TestUnwindMatchesGDB(t *testing.T) {
 	if _, err := exec.LookPath("gdb"); err != nil {
@@ -302,7 +302,7 @@ func TestUnwindMatchesGDB(t *testing.T) {
 		if len(theirs) == 0 {
 			t.Fatalf("%s: could not parse gdb backtrace:\n%s", sc.src, out)
 		}
-		// gdb and faultline may name libc internals differently; compare the
+		// gdb and mortem may name libc internals differently; compare the
 		// sequence of frames that gdb names in the program itself.
 		j := 0
 		for _, fn := range theirs {
@@ -329,10 +329,10 @@ func isProgramFunc(fn string) bool {
 }
 
 // TestWatch runs the system-wide recorder and crashes programs that know
-// nothing about faultline. eBPF backend only (needs root).
+// nothing about mortem. eBPF backend only (needs root).
 func TestWatch(t *testing.T) {
-	if os.Getenv("FAULTLINE_BACKEND") != "ebpf" {
-		t.Skip("watch mode needs the eBPF backend (FAULTLINE_BACKEND=ebpf, as root)")
+	if os.Getenv("MORTEM_BACKEND") != "ebpf" {
+		t.Skip("watch mode needs the eBPF backend (MORTEM_BACKEND=ebpf, as root)")
 	}
 	progs := map[string]string{"cfgnull": "segv.null", "closerace": "segv.null", "nullfn": "segv.jump", "doublefree": "abort.heap"}
 	dir := filepath.Join(work, "watch")
@@ -428,7 +428,7 @@ func TestAttachCatchesCrash(t *testing.T) {
 	if th := trigger(r); frame(th, "main") == nil {
 		t.Errorf("stack should reach main: %+v", th.Frames)
 	}
-	if os.Getenv("FAULTLINE_BACKEND") == "ebpf" {
+	if os.Getenv("MORTEM_BACKEND") == "ebpf" {
 		found := false
 		for _, e := range r.Events {
 			found = found || strings.Contains(e.Text, "/nonexistent/state.db")
@@ -451,7 +451,7 @@ func TestAttachDetaches(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	cmd.Process.Signal(os.Interrupt)
 	if err := cmd.Wait(); err != nil {
-		t.Fatalf("faultline attach did not exit cleanly after ^C: %v\n%s", err, stderr.String())
+		t.Fatalf("mortem attach did not exit cleanly after ^C: %v\n%s", err, stderr.String())
 	}
 	// The target must carry on unharmed and exit with its own status.
 	err := target.Wait()

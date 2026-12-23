@@ -1,5 +1,5 @@
 // A nil dereference in Go: the runtime turns the SIGSEGV into a panic and
-// exits with status 2, so faultline sees an exit, not a crash.
+// exits with status 2, so mortem sees an exit, not a crash.
 
 package main
 

@@ -9,7 +9,7 @@ import (
 	"errors"
 	"sort"
 
-	"github.com/zxan/faultline/internal/symbol"
+	"github.com/zxan/mortem/internal/symbol"
 )
 
 // x86-64 DWARF register numbers.

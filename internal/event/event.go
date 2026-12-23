@@ -1,4 +1,4 @@
-// Package event is faultline's recording format: what one thread did, kept
+// Package event is mortem's recording format: what one thread did, kept
 // in a fixed-size ring that never allocates in steady state.
 //
 // The ring layout is shared bit-for-bit with the eBPF recorder (see
@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 // Kind classifies an event.

@@ -15,6 +15,6 @@ static const char *load_setting(const char *path) {
 int main(void) {
     printf("loading settings\n");
     fflush(stdout);
-    const char *v = load_setting("/nonexistent/faultline-test.conf");
+    const char *v = load_setting("/nonexistent/mortem-test.conf");
     return (int)strlen(v);
 }

@@ -14,9 +14,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/zxan/faultline/internal/event"
-	"github.com/zxan/faultline/internal/proc"
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/event"
+	"github.com/zxan/mortem/internal/proc"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 // Policy says which process endings get a snapshot.
@@ -70,7 +70,7 @@ type AfterSnap uint8
 
 const (
 	Continue AfterSnap = iota // let the process run on
-	LetGo                     // detach (faultline snapshot)
+	LetGo                     // detach (mortem snapshot)
 	Kill                      // kill every traced process (run --timeout)
 )
 
@@ -879,11 +879,11 @@ func (t *tracer) snapshot(th *thread, why Reason, si *Siginfo, exitStatus int, m
 	s.Events = t.history(tgid)
 	if t.cfg.Frozen != nil {
 		// A bug in the analysis must not take the traced program down with
-		// faultline: report it and carry on with what was captured.
+		// mortem: report it and carry on with what was captured.
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					fmt.Fprintf(os.Stderr, "faultline: internal error while capturing pid %d: %v\n", tgid, r)
+					fmt.Fprintf(os.Stderr, "mortem: internal error while capturing pid %d: %v\n", tgid, r)
 				}
 			}()
 			t.cfg.Frozen(s)

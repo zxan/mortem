@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 // Wire layout, shared with bpf/recorder.bpf.c. Little-endian, natural alignment.

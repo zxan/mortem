@@ -3,8 +3,8 @@ package unwind
 import (
 	"encoding/binary"
 
-	"github.com/zxan/faultline/internal/proc"
-	"github.com/zxan/faultline/internal/symbol"
+	"github.com/zxan/mortem/internal/proc"
+	"github.com/zxan/mortem/internal/symbol"
 )
 
 // How says how a frame was recovered; later methods are less trustworthy.

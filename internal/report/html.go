@@ -19,7 +19,7 @@ func (r *Report) WriteHTML(w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	page := strings.Replace(htmlPage, "{{TITLE}}", html.EscapeString("faultline: "+r.Headline()), 1)
+	page := strings.Replace(htmlPage, "{{TITLE}}", html.EscapeString("mortem: "+r.Headline()), 1)
 	page = strings.Replace(page, "{{REPORT}}", string(data), 1)
 	_, err = io.WriteString(w, page)
 	return err

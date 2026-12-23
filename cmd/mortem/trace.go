@@ -6,11 +6,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/zxan/faultline/internal/bpfrec"
-	"github.com/zxan/faultline/internal/event"
-	"github.com/zxan/faultline/internal/forensic"
-	"github.com/zxan/faultline/internal/ptrace"
-	"github.com/zxan/faultline/internal/report"
+	"github.com/zxan/mortem/internal/bpfrec"
+	"github.com/zxan/mortem/internal/event"
+	"github.com/zxan/mortem/internal/forensic"
+	"github.com/zxan/mortem/internal/ptrace"
+	"github.com/zxan/mortem/internal/report"
 )
 
 // traceFlags are the flags shared by run and attach.
@@ -32,7 +32,7 @@ func (f *traceFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.syscalls, "syscalls", "", "syscalls to record: default, all, none, or a list like 'default,+futex,-read' (default: all for ebpf, default for ptrace)")
 	fs.IntVar(&f.ring, "ring", 0, "events kept per thread, a power of two (default: 1024)")
 	fs.IntVar(&f.capture, "capture", 256, "bytes of each payload (paths, buffers) to keep (ptrace; ebpf always keeps 256)")
-	fs.StringVar(&f.save, "save", "", "directory for JSON reports (default: $XDG_STATE_HOME/faultline)")
+	fs.StringVar(&f.save, "save", "", "directory for JSON reports (default: $XDG_STATE_HOME/mortem)")
 	fs.BoolVar(&f.quiet, "q", false, "do not print the report; only save it")
 	if fs.Name() == "run" {
 		fs.DurationVar(&f.timeout, "timeout", 0, "if the program is still running after this long, report what every thread is doing, then kill it (exit 124)")
@@ -146,7 +146,7 @@ func (t *tracing) finish(res *ptrace.Result) error {
 		}
 		r, err := t.report(snap)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "faultline:", err)
+			fmt.Fprintln(os.Stderr, "mortem:", err)
 			continue
 		}
 		file, serr := saveReport(dir, r)
@@ -157,7 +157,7 @@ func (t *tracing) finish(res *ptrace.Result) error {
 		}
 		switch {
 		case serr != nil:
-			fmt.Fprintf(os.Stderr, "faultline: could not save report: %v\n", serr)
+			fmt.Fprintf(os.Stderr, "mortem: could not save report: %v\n", serr)
 		case !t.f.quiet && t.f.out.format == "text":
 			fmt.Fprintf(os.Stderr, "\n  report saved to %s\n", file)
 		}

@@ -1,6 +1,6 @@
 // Package ptrace runs and watches processes with ptrace(2).
 //
-// It has two jobs. It is faultline's crash catcher for every backend: a fatal
+// It has two jobs. It is mortem's crash catcher for every backend: a fatal
 // signal is reported to the tracer before the kernel acts on it, so the whole
 // process can be frozen and examined intact. And it is the unprivileged
 // syscall recorder: a seccomp filter injected into the tracee makes only the
@@ -75,7 +75,7 @@ func eventMsg(tid int) uint64 {
 	return uint64(m)
 }
 
-// Siginfo is the subset of siginfo_t faultline reads.
+// Siginfo is the subset of siginfo_t mortem reads.
 type Siginfo struct {
 	Signo int32
 	Errno int32

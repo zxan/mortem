@@ -8,8 +8,8 @@ B=$(mktemp -d)
 trap 'kill $bg 2>/dev/null; rm -rf "$B"' EXIT
 export XDG_STATE_HOME=$B
 gcc -O2 -o "$B/sysloop" testdata/progs/sysloop.c
-go build -buildvcs=false -o "$B/faultline" ./cmd/faultline
-FL=$B/faultline
+go build -buildvcs=false -o "$B/mortem" ./cmd/mortem
+FL=$B/mortem
 ebpf=yes
 [ "$(id -u)" = 0 ] || ebpf=
 
@@ -30,10 +30,10 @@ if [ -n "$ebpf" ]; then
 	sleep 2
 	percall "native, recorder loaded for another process" 5000000
 	kill $bg; wait $bg 2>/dev/null || true; bg=
-	percall "faultline, eBPF recorder" 5000000 "$FL" run --backend ebpf -q --report crash
+	percall "mortem, eBPF recorder" 5000000 "$FL" run --backend ebpf -q --report crash
 fi
-percall "faultline, ptrace recorder" 200000 "$FL" run --backend ptrace -q --report crash
-percall "faultline, ptrace, read not recorded" 5000000 "$FL" run --backend ptrace -q --report crash --syscalls default,-read
+percall "mortem, ptrace recorder" 200000 "$FL" run --backend ptrace -q --report crash
+percall "mortem, ptrace, read not recorded" 5000000 "$FL" run --backend ptrace -q --report crash --syscalls default,-read
 percall "strace -f" 200000 strace -f -qq -o /dev/null
 printf 'set pagination off\ncatch syscall read\ncommands\nsilent\ncontinue\nend\nrun\n' > "$B/catch.gdb"
 gdbcatch() { gdb -q -batch -nx -x "$B/catch.gdb" --args "$@"; }

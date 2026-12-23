@@ -49,11 +49,11 @@ Freezing a thread with ptrace itself causes such an interruption.
 
 `PTRACE_TRACEME` is the only way Go can start a traced child, but
 `PTRACE_INTERRUPT` (needed to freeze all threads) works only on tracees
-attached with `PTRACE_SEIZE`. faultline therefore detaches the child at
+attached with `PTRACE_SEIZE`. mortem therefore detaches the child at
 its post-exec stop with `SIGSTOP` pending and seizes it again. The pending
 `SIGSTOP` stops the child before it runs a single instruction.
 
-The seccomp filter has to be installed by the tracee itself. faultline
+The seccomp filter has to be installed by the tracee itself. mortem
 waits for the new image's first syscall-entry stop, swaps in
 `prctl(PR_SET_NO_NEW_PRIVS)`, lets it complete, rewinds `rip` by the
 2-byte `syscall` instruction, and repeats with
@@ -93,7 +93,7 @@ it within its 1M-instruction limit, and later cut load time:
   over the limit on Linux 7.0). Moving the per-mapping work into a global
   function brought it to 8.6K.
 
-`FAULTLINE_VERIFIER_STATS=1` prints each program's verification cost.
+`MORTEM_VERIFIER_STATS=1` prints each program's verification cost.
 
 **Reading user memory.** BPF programs on these tracepoints cannot take
 page faults. A forked child's string literals are not mapped until first
@@ -122,7 +122,7 @@ the same way.
 
 If `/proc/<pid>` still has a memory map when the record arrives (with
 systemd-coredump, crashed processes linger while their core is written),
-faultline uses it. A zombie's `/proc` files read successfully but empty,
+mortem uses it. A zombie's `/proc` files read successfully but empty,
 so "alive" means "has a memory map".
 
 ## Analysis

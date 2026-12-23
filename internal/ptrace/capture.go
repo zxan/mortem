@@ -3,8 +3,8 @@ package ptrace
 import (
 	"encoding/binary"
 
-	"github.com/zxan/faultline/internal/proc"
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/proc"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 // Limits shared with the eBPF recorder.

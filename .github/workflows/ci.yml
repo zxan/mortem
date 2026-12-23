@@ -22,4 +22,4 @@ jobs:
       - name: Kernel
         run: uname -a
       - name: End-to-end tests (eBPF recorder, as root)
-        run: sudo -E env "PATH=$PATH" FAULTLINE_BACKEND=ebpf go test -count=1 ./test/
+        run: sudo -E env "PATH=$PATH" MORTEM_BACKEND=ebpf go test -count=1 ./test/

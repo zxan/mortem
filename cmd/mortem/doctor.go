@@ -10,10 +10,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/zxan/faultline/internal/bpfrec"
+	"github.com/zxan/mortem/internal/bpfrec"
 )
 
-// cmdDoctor reports what faultline can do on this machine, and why not.
+// cmdDoctor reports what mortem can do on this machine, and why not.
 func cmdDoctor() error {
 	color := isTTY(1) && os.Getenv("NO_COLOR") == ""
 	mark := func(ok bool, warn bool) string {
@@ -42,12 +42,12 @@ func cmdDoctor() error {
 
 	var u unix.Utsname
 	unix.Uname(&u)
-	fmt.Printf("faultline %s on Linux %s (%s)\n\n", version, cstring(u.Release[:]), runtime.GOARCH)
+	fmt.Printf("mortem %s on Linux %s (%s)\n\n", version, cstring(u.Release[:]), runtime.GOARCH)
 	if runtime.GOARCH != "amd64" {
-		line(false, false, "architecture", "faultline supports x86-64 only (syscall tables, unwinder, decoder)")
+		line(false, false, "architecture", "mortem supports x86-64 only (syscall tables, unwinder, decoder)")
 	}
 
-	fmt.Println("faultline run (ptrace recorder, no privileges needed)")
+	fmt.Println("mortem run (ptrace recorder, no privileges needed)")
 	var data unix.CapUserData
 	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	unix.Capget(&hdr, &data)
@@ -67,7 +67,7 @@ func cmdDoctor() error {
 	line(btfOK, false, "kernel BTF", map[bool]string{true: "/sys/kernel/btf/vmlinux present", false: "missing: the kernel was built without CONFIG_DEBUG_INFO_BTF"}[btfOK])
 	privErr := bpfrec.Supported()
 	if privErr != nil {
-		line(false, false, "privileges", privErr.Error()+" (try: sudo faultline doctor)")
+		line(false, false, "privileges", privErr.Error()+" (try: sudo mortem doctor)")
 	} else {
 		line(true, false, "privileges", "can load BPF programs")
 		start := time.Now()
@@ -90,7 +90,7 @@ func cmdDoctor() error {
 	if lk := read("/sys/kernel/security/lockdown"); strings.Contains(lk, "[confidentiality]") {
 		line(false, false, "lockdown", "confidentiality mode forbids BPF reads of kernel memory")
 	} else if strings.Contains(lk, "[integrity]") {
-		line(true, true, "lockdown", "integrity mode: fine for faultline")
+		line(true, true, "lockdown", "integrity mode: fine for mortem")
 	}
 	cp := read("/proc/sys/kernel/core_pattern")
 	if strings.HasPrefix(cp, "|") {
@@ -113,7 +113,7 @@ func cmdDoctor() error {
 		}
 	}
 	if fileExists(cache) {
-		line(true, false, "debuginfod cache", cache+" (populated by gdb and others; faultline reads it, never fetches)")
+		line(true, false, "debuginfod cache", cache+" (populated by gdb and others; mortem reads it, never fetches)")
 	}
 	return nil
 }

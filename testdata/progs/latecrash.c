@@ -1,4 +1,4 @@
-/* Runs for a while, then crashes: a target for 'faultline attach'. With an
+/* Runs for a while, then crashes: a target for 'mortem attach'. With an
  * argument it exits cleanly instead, to test detaching. */
 #include <fcntl.h>
 #include <stdio.h>

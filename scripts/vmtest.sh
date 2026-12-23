@@ -10,7 +10,7 @@
 set -e
 cd "$(dirname "$0")/.."
 kernel=${KERNEL:-/lib/modules/$(uname -r)/vmlinuz}
-cmd='FAULTLINE_BACKEND=ebpf GOCACHE=/tmp/gocache GOPROXY=off GOFLAGS=-buildvcs=false go test -count=1 ./test/ 2>&1'
+cmd='MORTEM_BACKEND=ebpf GOCACHE=/tmp/gocache GOPROXY=off GOFLAGS=-buildvcs=false go test -count=1 ./test/ 2>&1'
 if [ "$1" = "--" ]; then shift; cmd="$* 2>&1"; fi
 exec vng --run "$kernel" --memory 4G --cpus 4 ${BUSYBOX:+--busybox "$BUSYBOX"} --user root --cwd "$PWD" \
 	--exec "export PATH=$PATH HOME=/tmp XDG_STATE_HOME=/tmp GOMODCACHE=$(go env GOMODCACHE); $cmd"

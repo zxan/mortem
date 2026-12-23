@@ -1,16 +1,16 @@
 # Record every process on the machine and write a report for each crash.
-#   cp contrib/faultline-watch.service /etc/systemd/system/
-#   systemctl enable --now faultline-watch
-#   journalctl -u faultline-watch      # one line per crash
-#   faultline show /var/lib/faultline/<report>.json
+#   cp contrib/mortem-watch.service /etc/systemd/system/
+#   systemctl enable --now mortem-watch
+#   journalctl -u mortem-watch      # one line per crash
+#   mortem show /var/lib/mortem/<report>.json
 [Unit]
-Description=faultline crash flight recorder
-Documentation=https://github.com/zxan/faultline
+Description=mortem crash flight recorder
+Documentation=https://github.com/zxan/mortem
 After=local-fs.target
 
 [Service]
-ExecStart=/usr/local/bin/faultline watch --dir /var/lib/faultline
-StateDirectory=faultline
+ExecStart=/usr/local/bin/mortem watch --dir /var/lib/mortem
+StateDirectory=mortem
 Restart=on-failure
 # eBPF needs these; nothing else.
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE

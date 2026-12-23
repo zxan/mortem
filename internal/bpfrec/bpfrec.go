@@ -3,7 +3,7 @@
 // those rings back when a process is frozen.
 package bpfrec
 
-//go:generate clang -O2 -g -target bpf -mcpu=v3 -D__TARGET_ARCH_x86 -Wall -Wno-unused-function -I ../../bpf/include -c ../../bpf/recorder.bpf.c -o recorder.bpf.o
+//go:generate clang -O2 -fdebug-compilation-dir=. -g -target bpf -mcpu=v3 -D__TARGET_ARCH_x86 -Wall -Wno-unused-function -I ../../bpf/include -c ../../bpf/recorder.bpf.c -o recorder.bpf.o
 
 import (
 	"bytes"
@@ -18,9 +18,9 @@ import (
 	"github.com/cilium/ebpf/rlimit"
 	"golang.org/x/sys/unix"
 
-	"github.com/zxan/faultline/internal/event"
-	"github.com/zxan/faultline/internal/proc"
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/event"
+	"github.com/zxan/mortem/internal/proc"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 //go:embed recorder.bpf.o
@@ -115,7 +115,7 @@ func Load(o Options) (*Recorder, error) {
 		}
 	}
 	var copts ebpf.CollectionOptions
-	if os.Getenv("FAULTLINE_VERIFIER_STATS") != "" {
+	if os.Getenv("MORTEM_VERIFIER_STATS") != "" {
 		copts.Programs.LogLevel = ebpf.LogLevelStats
 	}
 	coll, err := ebpf.NewCollectionWithOptions(spec, copts)

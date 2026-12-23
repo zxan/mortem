@@ -1,6 +1,6 @@
-// Package report defines faultline's crash report: a self-contained,
+// Package report defines mortem's crash report: a self-contained,
 // versioned JSON document, and the renderers that turn it into text or HTML.
-// Everything downstream of capture (analysis, rendering, `faultline show`)
+// Everything downstream of capture (analysis, rendering, `mortem show`)
 // works from this model alone.
 package report
 
@@ -13,7 +13,7 @@ import (
 )
 
 // Schema identifies the report format. Bump on incompatible changes.
-const Schema = "faultline.report/v1"
+const Schema = "mortem.report/v1"
 
 // Hex is a uint64 that marshals as a "0x..." string (JSON numbers lose
 // precision above 2^53).

@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/arch/x86/x86asm"
 
-	"github.com/zxan/faultline/internal/report"
-	"github.com/zxan/faultline/internal/sys"
+	"github.com/zxan/mortem/internal/report"
+	"github.com/zxan/mortem/internal/sys"
 )
 
 // Context carries what the analyzer cannot get from the report itself.

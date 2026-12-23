@@ -1,4 +1,4 @@
-module github.com/zxan/faultline
+module github.com/zxan/mortem
 
 go 1.26.11
 
