@@ -71,7 +71,7 @@ func TestFold(t *testing.T) {
 }
 
 func TestSignals(t *testing.T) {
-	if SignalName(11) != "SIGSEGV" || SignalName(36) != "SIGRTMIN+2" || SignalNumber("SIGABRT") != 6 {
+	if SignalName(11) != "SIGSEGV" || SignalName(36) != "SIGRT_4" || SignalNumber("SIGABRT") != 6 {
 		t.Error("signal names")
 	}
 	if CodeName(11, 1) != "SEGV_MAPERR" || CodeName(11, 0x80) != "SI_KERNEL" || CodeName(6, -6) != "SI_TKILL" {

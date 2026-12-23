@@ -1,0 +1,24 @@
+# Record every process on the machine and write a report for each crash.
+#   cp contrib/faultline-watch.service /etc/systemd/system/
+#   systemctl enable --now faultline-watch
+#   journalctl -u faultline-watch      # one line per crash
+#   faultline show /var/lib/faultline/<report>.json
+[Unit]
+Description=faultline crash flight recorder
+Documentation=https://github.com/zxan/faultline
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/local/bin/faultline watch --dir /var/lib/faultline
+StateDirectory=faultline
+Restart=on-failure
+# eBPF needs these; nothing else.
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

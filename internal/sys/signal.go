@@ -6,13 +6,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// SignalName returns "SIGSEGV" for 11, "SIGRTMIN+3" for 37.
+// SignalName returns "SIGSEGV" for 11. Real-time signals are named as strace
+// does, from the kernel's first one: 33 (glibc's SIGSETXID) is SIGRT_1.
 func SignalName(sig int) string {
-	if sig >= 34 && sig <= 64 {
-		if sig == 34 {
-			return "SIGRTMIN"
-		}
-		return "SIGRTMIN+" + strconv.Itoa(sig-34)
+	if sig >= 32 && sig <= 64 {
+		return "SIGRT_" + strconv.Itoa(sig-32)
 	}
 	if n := unix.SignalName(unix.Signal(sig)); n != "" {
 		return n
