@@ -1,0 +1,312 @@
+// Package e2e runs the faultline binary against small C/C++ programs that
+// fail in known ways and checks what the report says about them.
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/zxan/faultline/internal/report"
+)
+
+var (
+	bin  string // the faultline binary under test
+	work string // compiled test programs
+)
+
+func TestMain(m *testing.M) {
+	for _, tool := range []string{"gcc", "g++"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			fmt.Println("skipping e2e tests:", tool, "not found")
+			os.Exit(0)
+		}
+	}
+	var err error
+	work, err = os.MkdirTemp("", "faultline-e2e-")
+	if err != nil {
+		panic(err)
+	}
+	bin = filepath.Join(work, "faultline")
+	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/faultline").CombinedOutput(); err != nil {
+		fmt.Printf("build failed: %v\n%s", err, out)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(work)
+	os.Exit(code)
+}
+
+// compile builds testdata/progs/<src> once per flag set.
+func compile(t *testing.T, src string, flags ...string) string {
+	t.Helper()
+	cc := "gcc"
+	if strings.HasSuffix(src, ".cpp") {
+		cc = "g++"
+	}
+	out := filepath.Join(work, strings.TrimSuffix(src, filepath.Ext(src))+strings.Join(flags, ""))
+	if _, err := os.Stat(out); err == nil {
+		return out
+	}
+	args := append([]string{"-g", "-pthread", "-o", out, filepath.Join("..", "testdata", "progs", src)}, flags...)
+	if b, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
+		t.Fatalf("%s %v: %v\n%s", cc, args, err, b)
+	}
+	return out
+}
+
+// run executes faultline on a program and returns its reports and exit code.
+func run(t *testing.T, prog string, extra ...string) ([]*report.Report, int) {
+	t.Helper()
+	args := append([]string{"run", "--format", "json", "--save", filepath.Join(work, "reports")}, extra...)
+	args = append(args, prog)
+	cmd := exec.Command(bin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	// The program's own stdout is interleaved before the JSON report(s).
+	var reps []*report.Report
+	data := stdout.Bytes()
+	for {
+		i := bytes.Index(data, []byte("{\n  \"schema\""))
+		if i < 0 {
+			break
+		}
+		dec := json.NewDecoder(bytes.NewReader(data[i:]))
+		var r report.Report
+		if err := dec.Decode(&r); err != nil {
+			t.Fatalf("bad report JSON: %v\n%s", err, data[i:])
+		}
+		reps = append(reps, &r)
+		data = data[i+int(dec.InputOffset()):]
+	}
+	if testing.Verbose() {
+		t.Logf("stderr:\n%s", stderr.String())
+	}
+	return reps, code
+}
+
+func ids(r *report.Report) []string {
+	var out []string
+	for _, f := range r.Findings {
+		out = append(out, f.ID)
+	}
+	return out
+}
+
+func find(r *report.Report, id string) *report.Finding {
+	for i := range r.Findings {
+		if r.Findings[i].ID == id {
+			return &r.Findings[i]
+		}
+	}
+	return nil
+}
+
+func frame(th *report.Thread, fn string) *report.Frame {
+	for i := range th.Frames {
+		if th.Frames[i].Func == fn {
+			return &th.Frames[i]
+		}
+	}
+	return nil
+}
+
+func trigger(r *report.Report) *report.Thread {
+	for i := range r.Threads {
+		if r.Threads[i].Trigger {
+			return &r.Threads[i]
+		}
+	}
+	return nil
+}
+
+type scenario struct {
+	src    string
+	flags  []string
+	code   int      // expected exit status of faultline (the program's)
+	fault  string   // expected first finding
+	causes []string // findings that must be present
+	match  []string // regexps that must match the fault's or a cause's text
+	check  func(t *testing.T, r *report.Report)
+}
+
+var scenarios = []scenario{
+	{src: "cfgnull.c", code: 139, fault: "segv.null", causes: []string{"cause.failed-call"},
+		match: []string{`fgets`, `cfgnull\.c:10`, `faultline-test\.conf`}},
+	{src: "ebadf.c", code: 139, fault: "segv.null", causes: []string{"cause.unchecked-fd"},
+		match: []string{`openat failed with ENOENT, and its -1 was used`, `0x5, 5 bytes past NULL`}},
+	{src: "closerace.c", code: 139, fault: "segv.null", causes: []string{"cause.use-after-close"},
+		match: []string{`fd 3 was closed by another thread`},
+		check: func(t *testing.T, r *report.Report) {
+			f := find(r, "cause.use-after-close")
+			a, b := r.Events[f.Events[0]], r.Events[f.Events[1]]
+			if a.Name != "close" || b.Name != "read" || a.TID == b.TID {
+				t.Errorf("use-after-close should cite a close and a read on different threads: %+v %+v", a, b)
+			}
+		}},
+	{src: "assertfail.c", code: 134, fault: "abort.assert",
+		match: []string{"Assertion failed: b != 0", `checked_div at .*assertfail\.c:6`}},
+	{src: "doublefree.c", code: 134, fault: "abort.heap", match: []string{`double free detected`, `conn_close`}},
+	{src: "recurse.c", code: 139, fault: "segv.stack", match: []string{`walk appears \d+ times`}},
+	{src: "wildptr.c", code: 139, fault: "segv.gp", match: []string{`non-canonical`, `0xdeadbeef`}},
+	{src: "rodata.c", code: 139, fault: "segv.readonly", match: []string{`\.rodata`, `shout`}},
+	{src: "nullfn.c", code: 139, fault: "segv.jump", match: []string{`NULL function pointer`, `dispatch \(nullfn\.c:6\)`},
+		check: func(t *testing.T, r *report.Report) {
+			if th := trigger(r); len(th.Frames) < 2 || th.Frames[1].How != "badpc" || th.Frames[1].Func != "dispatch" {
+				t.Errorf("caller of the NULL call should be recovered from [rsp]: %+v", th.Frames)
+			}
+		}},
+	{src: "divzero.c", code: 136, fault: "fpe.div", match: []string{`divisor in memory is 0`, `average`}},
+	{src: "exitfail.c", code: 3, fault: "exit", causes: []string{"cause.failed-call"},
+		match: []string{`exit was called from die`, `ECONNREFUSED`, `connect: Connection refused`}},
+	{src: "sigpipe.c", code: 141, fault: "sigpipe", match: []string{`write on fd 4 \(pipe:`}},
+	{src: "forkcrash.c", code: 0, fault: "segv.null", causes: []string{"cause.exec"},
+		match: []string{`Failed to execute "/nonexistent/helper"`}},
+	{src: "throw.cpp", code: 134, fault: "abort.exception",
+		match: []string{`std::invalid_argument`, `port must not be empty`, `parse_port \(throw\.cpp:6\)`}},
+	{src: "stacksmash.c", flags: []string{"-fstack-protector-strong", "-O0"}, code: 134, fault: "abort.stackprotector",
+		match: []string{`copy_name`}},
+	{src: "blocked.c", code: 139, fault: "segv.null", causes: []string{"context.blocked"},
+		check: func(t *testing.T, r *report.Report) {
+			blocked := map[string]bool{}
+			for _, th := range r.Threads {
+				if th.InFlight >= 0 {
+					blocked[r.Events[th.InFlight].Name] = true
+				}
+				if !th.Trigger && frame(&th, "waiter") == nil && frame(&th, "sleeper") == nil {
+					t.Errorf("thread %d stack should reach its start routine: %+v", th.TID, th.Frames)
+				}
+			}
+			if !blocked["read"] || !blocked["clock_nanosleep"] {
+				t.Errorf("want threads blocked in read and clock_nanosleep, got %v", blocked)
+			}
+		}},
+}
+
+func TestScenarios(t *testing.T) {
+	for _, sc := range scenarios {
+		sc := sc
+		t.Run(strings.TrimSuffix(sc.src, filepath.Ext(sc.src)), func(t *testing.T) {
+			t.Parallel()
+			reps, code := run(t, compile(t, sc.src, sc.flags...))
+			if code != sc.code {
+				t.Errorf("exit status %d, want %d", code, sc.code)
+			}
+			if len(reps) != 1 {
+				t.Fatalf("got %d reports, want 1", len(reps))
+			}
+			r := reps[0]
+			got := ids(r)
+			if len(got) == 0 || got[0] != sc.fault {
+				t.Fatalf("first finding %v, want %s", got, sc.fault)
+			}
+			for _, c := range sc.causes {
+				if find(r, c) == nil {
+					t.Errorf("missing finding %s in %v", c, got)
+				}
+			}
+			var text strings.Builder
+			for _, f := range r.Findings {
+				text.WriteString(f.Title + "\n" + f.Detail + "\n")
+			}
+			for _, m := range sc.match {
+				if !regexp.MustCompile(m).MatchString(text.String()) {
+					t.Errorf("findings do not match %q:\n%s", m, text.String())
+				}
+			}
+			for _, f := range r.Findings {
+				for _, i := range f.Events {
+					if i < 0 || i >= len(r.Events) {
+						t.Errorf("finding %s cites event %d of %d", f.ID, i, len(r.Events))
+					}
+				}
+			}
+			if sc.check != nil {
+				sc.check(t, r)
+			}
+		})
+	}
+}
+
+func TestCleanRunHasNoReport(t *testing.T) {
+	reps, code := run(t, compile(t, "clean.c"))
+	if code != 0 || len(reps) != 0 {
+		t.Fatalf("clean run: exit %d, %d reports", code, len(reps))
+	}
+	reps, code = run(t, compile(t, "clean.c"), "--report", "always")
+	if code != 0 || len(reps) != 1 || reps[0].Trigger.Kind != "exit" || *reps[0].Trigger.ExitCode != 0 {
+		t.Fatalf("--report always should produce one exit report, got %d (exit %d)", len(reps), code)
+	}
+}
+
+// TestUnwindMatchesGDB compares faultline's stack for optimized code (no frame
+// pointers, inlined calls) with gdb's.
+func TestUnwindMatchesGDB(t *testing.T) {
+	if _, err := exec.LookPath("gdb"); err != nil {
+		t.Skip("gdb not installed")
+	}
+	for _, sc := range []struct {
+		src   string
+		flags []string
+	}{
+		{"inlined.c", []string{"-O2", "-fomit-frame-pointer"}},
+		{"throw.cpp", []string{"-O2"}},
+		{"cfgnull.c", []string{"-O1"}},
+	} {
+		prog := compile(t, sc.src, sc.flags...)
+		reps, _ := run(t, prog)
+		if len(reps) != 1 {
+			t.Fatalf("%s: no report", sc.src)
+		}
+		var ours []string
+		for _, f := range trigger(reps[0]).Frames {
+			ours = append(ours, f.Func)
+		}
+		out, _ := exec.Command("gdb", "-q", "-batch", "-nx", "-ex", "set debuginfod enabled off",
+			"-ex", "run", "-ex", "bt", prog).CombinedOutput()
+		re := regexp.MustCompile(`(?m)^#\d+\s+(?:0x[0-9a-f]+ in )?([\w:~<>]+)`)
+		var theirs []string
+		for _, m := range re.FindAllStringSubmatch(string(out), -1) {
+			theirs = append(theirs, m[1])
+		}
+		if len(theirs) == 0 {
+			t.Fatalf("%s: could not parse gdb backtrace:\n%s", sc.src, out)
+		}
+		// gdb and faultline may name libc internals differently; compare the
+		// sequence of frames that gdb names in the program itself.
+		j := 0
+		for _, fn := range theirs {
+			if !isProgramFunc(fn) {
+				continue
+			}
+			for j < len(ours) && ours[j] != fn {
+				j++
+			}
+			if j == len(ours) {
+				t.Errorf("%s: gdb frame %q missing or out of order in ours\nours:  %v\ngdb:   %v", sc.src, fn, ours, theirs)
+				break
+			}
+		}
+	}
+}
+
+func isProgramFunc(fn string) bool {
+	switch fn {
+	case "main", "descend", "sum_two", "key_of", "parse_port", "load_setting":
+		return true
+	}
+	return false
+}

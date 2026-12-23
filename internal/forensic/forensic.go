@@ -342,10 +342,12 @@ func (s *Session) symbolize(frames []unwind.Frame, maps proc.Maps, exe string, v
 		for i, l := range locs {
 			fr := base
 			fr.File, fr.Line, fr.Inline = l.File, l.Line, l.Inline
-			if l.Func != "" && (i < len(locs)-1 || base.Func == "") {
-				fr.Func = l.Func
+			// DWARF knows the source function even where the symbol table
+			// names a compiler clone (main.cold, f.part.0, g.isra.0).
+			if l.Func != "" && l.Func != fr.Func {
+				fr.Func, fr.Offset = l.Func, 0
 			}
-			if l.Inline {
+			if l.Inline || i < len(locs)-1 {
 				fr.Offset = 0
 			}
 			out = append(out, fr)
