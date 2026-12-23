@@ -253,7 +253,10 @@ __noinline int cap_iov(struct capwin *dst, __u64 ptr, __u64 count)
 		__u64 len = iov.len < room ? iov.len : room;
 		if (bpf_probe_read_user(&dst->b[copied], len, (void *)iov.base))
 			break;
-		copied += len;
+		/* The mask changes nothing (copied + len <= CAP) but erases the
+		 * value-range history, so every path reaches the loop head in the
+		 * same verifier state and is pruned: linear verification cost. */
+		copied = (copied + len) & (2 * CAP - 1);
 		if (copied >= CAP)
 			break;
 	}
@@ -277,7 +280,7 @@ __noinline int cap_argv(struct capwin *dst, __u64 ptr)
 		long n = bpf_probe_read_user_str(&dst->b[copied], room, (void *)sp);
 		if (n <= 0)
 			break;
-		copied += n; /* keeps the NUL as the separator */
+		copied = (copied + n) & (2 * CAP - 1); /* keeps the NUL as separator; see cap_iov */
 		if (copied >= CAP)
 			break;
 	}
@@ -315,7 +318,7 @@ __noinline int file_path(struct capwin *dst, __u64 dentry)
 		long n = bpf_probe_read_kernel_str(&dst->b[off], CAP - off, (void *)names[i]);
 		if (n <= 1)
 			break;
-		off += n - 1;
+		off = (off + n - 1) & (2 * CAP - 1); /* see cap_iov */
 	}
 	return off;
 }

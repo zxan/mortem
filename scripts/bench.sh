@@ -35,8 +35,8 @@ fi
 percall "faultline, ptrace recorder" 200000 "$FL" run --backend ptrace -q --report crash
 percall "faultline, ptrace, read not recorded" 5000000 "$FL" run --backend ptrace -q --report crash --syscalls default,-read
 percall "strace -f" 200000 strace -f -qq -o /dev/null
-gdbcatch() { gdb -q -batch -nx -ex 'set pagination off' -ex 'catch syscall read' \
-	-ex 'commands 1' -ex 'silent' -ex 'continue' -ex 'end' -ex run --args "$@"; }
+printf 'set pagination off\ncatch syscall read\ncommands\nsilent\ncontinue\nend\nrun\n' > "$B/catch.gdb"
+gdbcatch() { gdb -q -batch -nx -x "$B/catch.gdb" --args "$@"; }
 percall "gdb catch syscall (no script)" 2000 gdbcatch
 
 # --- real workloads -----------------------------------------------------------
