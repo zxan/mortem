@@ -1,0 +1,24 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Tools for the end-to-end tests
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc g++ gdb
+      - name: Format and vet
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+      - name: Unit and end-to-end tests (ptrace recorder)
+        run: go test -race -count=1 ./...
+      - name: End-to-end tests (eBPF recorder, as root)
+        run: sudo -E env "PATH=$PATH" FAULTLINE_BACKEND=ebpf go test -count=1 -v ./test/ 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+        shell: bash
