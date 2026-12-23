@@ -165,6 +165,7 @@ func (s *Session) Report(snap *ptrace.Snapshot) *report.Report {
 		}
 	}
 
+	ResolvePaths(snap.Events)
 	r.Events = make([]report.Event, len(snap.Events))
 	for i := range snap.Events {
 		r.Events[i] = convert(&snap.Events[i], snap.Mono)

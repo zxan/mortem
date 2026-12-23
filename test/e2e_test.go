@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zxan/faultline/internal/report"
 )
@@ -315,4 +316,65 @@ func isProgramFunc(fn string) bool {
 		return true
 	}
 	return false
+}
+
+// TestWatch runs the system-wide recorder and crashes programs that know
+// nothing about faultline. eBPF backend only (needs root).
+func TestWatch(t *testing.T) {
+	if os.Getenv("FAULTLINE_BACKEND") != "ebpf" {
+		t.Skip("watch mode needs the eBPF backend (FAULTLINE_BACKEND=ebpf, as root)")
+	}
+	progs := map[string]string{"cfgnull": "segv.null", "closerace": "segv.null", "nullfn": "segv.jump", "doublefree": "abort.heap"}
+	dir := filepath.Join(work, "watch")
+	cmd := exec.Command(bin, "watch", "--dir", dir)
+	stderr, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Signal(os.Interrupt); cmd.Wait() }()
+	buf := make([]byte, 256)
+	if n, _ := stderr.Read(buf); !strings.Contains(string(buf[:n]), "recording") {
+		t.Fatalf("watch did not start: %s", buf[:n])
+	}
+	for name := range progs {
+		exec.Command(compile(t, name+".c")).Run() // crashes, unobserved by anything but the kernel
+	}
+	var reps []*report.Report
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && len(reps) < len(progs); time.Sleep(100 * time.Millisecond) {
+		reps = reps[:0]
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		for _, f := range files {
+			fh, err := os.Open(f)
+			if err != nil {
+				continue
+			}
+			if r, err := report.Read(fh); err == nil {
+				reps = append(reps, r)
+			}
+			fh.Close()
+		}
+	}
+	got := map[string]*report.Report{}
+	for _, r := range reps {
+		got[filepath.Base(r.Process.Exe)] = r
+	}
+	for name, fault := range progs {
+		r := got[name]
+		if r == nil {
+			t.Errorf("%s: no report (have %v)", name, len(reps))
+			continue
+		}
+		if ids := ids(r); len(ids) == 0 || ids[0] != fault {
+			t.Errorf("%s: first finding %v, want %s", name, ids, fault)
+		}
+		th := trigger(r)
+		if th == nil || frame(th, "main") == nil {
+			t.Errorf("%s: crashing stack should reach main: %+v", name, th)
+		} else if f := frame(th, "main"); f.File == "" {
+			t.Errorf("%s: main should have a source location", name)
+		}
+	}
+	if r := got["closerace"]; r != nil && find(r, "cause.use-after-close") == nil {
+		t.Errorf("closerace: history should show the cross-thread close: %v", ids(r))
+	}
 }

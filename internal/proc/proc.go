@@ -217,6 +217,11 @@ func FDs(pid int) []FD {
 	return out
 }
 
+// Reader is a source of process memory.
+type Reader interface {
+	ReadAt(p []byte, off int64) (int, error)
+}
+
 // Mem reads another process's memory.
 type Mem struct{ Pid int }
 
@@ -246,9 +251,7 @@ func (m Mem) ReadAt(p []byte, addr int64) (int, error) {
 
 // CString reads a NUL-terminated string of at most max bytes. trunc reports
 // that no terminator was found within max.
-func CString(m interface {
-	ReadAt([]byte, int64) (int, error)
-}, addr uint64, max int) (s []byte, trunc bool, err error) {
+func CString(m Reader, addr uint64, max int) (s []byte, trunc bool, err error) {
 	buf := make([]byte, max)
 	n := 0
 	// Read in page-bounded chunks so a string near the end of a mapping is

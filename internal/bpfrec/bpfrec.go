@@ -55,6 +55,14 @@ type Options struct {
 	Threads  int    // rings kept; the least recently used are evicted beyond this
 	Trace    []bool // syscalls to record, by number; nil records all
 	WatchAll bool   // record every task on the system, not just tracked ones
+	// Watch enables crash capture in the kernel (watch mode).
+	Watch *Watch
+}
+
+// Watch configures system-wide crash capture.
+type Watch struct {
+	Signals uint64 // bit n: a fatal signal n produces a crash record
+	Cgroup  string // only record tasks in this cgroup (a cgroup2 directory)
 }
 
 // Load loads and attaches the recorder. It needs CAP_BPF and CAP_PERFMON
@@ -89,7 +97,17 @@ func Load(o Options) (*Recorder, error) {
 	consts := map[string]any{
 		"ev_mask": uint32(g.Events - 1), "arena_mask": uint32(g.Arena - 1),
 		"arena_off": uint32(event.HeaderSize + g.Events*event.RecordSize),
-		"watch_all": o.WatchAll,
+		"watch_all": o.WatchAll, "self_tgid": uint32(os.Getpid()),
+	}
+	if o.Watch != nil {
+		consts["report_mask"] = o.Watch.Signals
+		consts["use_cgroup"] = o.Watch.Cgroup != ""
+	} else {
+		// Crash capture is only for watch mode; skip its verification.
+		delete(spec.Programs, "fl_crash")
+		delete(spec.Programs, "fl_group_exit")
+		delete(spec.Maps, "crashes")
+		delete(spec.Maps, "pending")
 	}
 	for name, v := range consts {
 		if err := spec.Variables[name].Set(v); err != nil {
@@ -105,12 +123,23 @@ func Load(o Options) (*Recorder, error) {
 		return nil, fmt.Errorf("bpfrec: loading: %w", err)
 	}
 	r := &Recorder{geo: g, coll: coll}
+	if o.Watch != nil && o.Watch.Cgroup != "" {
+		fd, err := unix.Open(o.Watch.Cgroup, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err == nil {
+			err = coll.Maps["cgroups"].Put(uint32(0), uint32(fd))
+			unix.Close(fd)
+		}
+		if err != nil {
+			r.Close()
+			return nil, fmt.Errorf("bpfrec: cgroup %s: %w", o.Watch.Cgroup, err)
+		}
+	}
 	if err := r.fillMeta(o.Trace); err != nil {
 		r.Close()
 		return nil, err
 	}
 	for name, prog := range coll.Programs {
-		l, err := link.AttachTracing(link.TracingOptions{Program: prog, AttachType: ebpf.AttachTraceRawTp})
+		l, err := link.AttachTracing(link.TracingOptions{Program: prog, AttachType: spec.Programs[name].AttachType})
 		if err != nil {
 			r.Close()
 			return nil, fmt.Errorf("bpfrec: attaching %s: %w", name, err)

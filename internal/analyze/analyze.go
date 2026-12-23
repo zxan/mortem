@@ -669,7 +669,12 @@ func (a *analyzer) memoryChains() {
 func (a *analyzer) signalsBefore() {
 	for i := range a.r.Events {
 		e := &a.r.Events[i]
-		if e.Kind != "signal" || i == len(a.r.Events)-1 && e.T > -1_000_000 && e.TID == a.r.Trigger.TID && strings.Contains(e.Text, a.r.Trigger.Signal) {
+		if e.Kind != "signal" {
+			continue
+		}
+		// The delivery of the triggering signal itself is not context.
+		if e.TID == a.r.Trigger.TID && e.T > -10_000_000 && a.r.Trigger.SigNo != 0 &&
+			len(e.Raw) > 0 && int(e.Raw[0]) == a.r.Trigger.SigNo {
 			continue
 		}
 		if strings.Contains(e.Text, "SIGCHLD") || strings.Contains(e.Text, "SIGWINCH") || strings.Contains(e.Text, "SIGURG") {
@@ -893,7 +898,7 @@ func Dur(ns int64) string { return dur(ns) }
 func (a *analyzer) triggerEvents() []int {
 	for i := len(a.r.Events) - 1; i >= 0; i-- {
 		e := &a.r.Events[i]
-		if e.Kind == "signal" && e.TID == a.r.Trigger.TID {
+		if e.Kind == "signal" && e.TID == a.r.Trigger.TID && len(e.Raw) > 0 && int(e.Raw[0]) == a.r.Trigger.SigNo {
 			return []int{i}
 		}
 	}

@@ -72,7 +72,7 @@ type Snapshot struct {
 	// Events is the merged history of the process. Filled when Record is on;
 	// otherwise the Frozen callback supplies it.
 	Events []event.Event
-	Mem    proc.Mem // valid only inside Frozen
+	Mem    proc.Reader // valid only inside Frozen
 }
 
 // Thread is one thread's state in a snapshot.
@@ -622,7 +622,7 @@ func (t *tracer) snapshot(th *thread, why Reason, si *Siginfo, exitStatus int, m
 	if t.cfg.Frozen != nil {
 		t.cfg.Frozen(s)
 	}
-	s.Mem = proc.Mem{}
+	s.Mem = nil
 	t.res.Snapshots = append(t.res.Snapshots, s)
 
 	for _, o := range others {

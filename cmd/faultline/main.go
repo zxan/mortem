@@ -30,6 +30,7 @@ const usage = `faultline — a flight recorder for native Linux processes
 
 Usage:
   faultline run [flags] [--] PROGRAM [ARGS...]   record PROGRAM; explain how it ended
+  faultline watch [flags]                        record every process; report each crash (root)
   faultline show [flags] [REPORT.json]           render a saved report (default: the latest)
   faultline version
 
@@ -48,6 +49,8 @@ func main() {
 		code, err = cmdRun(os.Args[2:])
 	case "show":
 		err = cmdShow(os.Args[2:])
+	case "watch":
+		err = cmdWatch(os.Args[2:])
 	case "version", "--version":
 		fmt.Println("faultline", version)
 	case "-h", "--help", "help":

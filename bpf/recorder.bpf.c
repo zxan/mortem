@@ -85,6 +85,11 @@ const volatile __u32 ev_mask = 0;
 const volatile __u32 arena_mask = 0;
 const volatile __u32 arena_off = 0;
 const volatile bool watch_all = false;
+/* Watch mode: never record faultline itself; optionally only one cgroup;
+ * which fatal signals produce a crash record. */
+const volatile __u32 self_tgid = 0;
+const volatile bool use_cgroup = false;
+const volatile __u64 report_mask = 0;
 
 /* Marks a task as recorded. Tiny, inherited at fork, freed with the task:
  * for every task on the system that is not recorded, the tracepoints cost
@@ -122,6 +127,13 @@ struct {
 	__type(value, struct sysmeta);
 } meta SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_CGROUP_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u32);
+} cgroups SEC(".maps");
+
 struct sender_key {
 	__u32 tgid;
 	__u32 sig;
@@ -157,9 +169,17 @@ static __always_inline bool is_err(__s64 v)
 	return v < 0 && v >= -4095;
 }
 
+/* recorded reports whether t's activity is recorded. In watch mode the
+ * cgroup filter can only be evaluated for the current task. */
 static __always_inline bool recorded(struct task_struct *t)
 {
-	return watch_all || bpf_task_storage_get(&tracked, t, 0, 0);
+	if (!watch_all)
+		return bpf_task_storage_get(&tracked, t, 0, 0);
+	if (t->tgid == self_tgid)
+		return false;
+	if (use_cgroup && t == bpf_get_current_task_btf())
+		return bpf_current_task_under_cgroup(&cgroups, 0) == 1;
+	return true;
 }
 
 /* ring_get returns a task's ring, creating it if asked. reset starts it
@@ -262,6 +282,42 @@ __noinline int cap_argv(struct capwin *dst, __u64 ptr)
 			break;
 	}
 	return copied;
+}
+
+#define PATH_DEPTH 16
+
+/* file_path writes the path of a dentry, from the root of its mount, by
+ * walking d_parent (bpf_d_path is not available to tracepoints). Returns the
+ * length. Paths deeper than PATH_DEPTH lose their leading components. */
+__noinline int file_path(struct capwin *dst, __u64 dentry)
+{
+	__u64 names[PATH_DEPTH];
+	int depth = 0;
+
+	if (!dst)
+		return 0;
+	for (int i = 0; i < PATH_DEPTH; i++) {
+		struct dentry *d = (void *)dentry;
+		__u64 parent = (__u64)BPF_CORE_READ(d, d_parent);
+		if (!parent || parent == dentry)
+			break; /* the root's name is "/" */
+		names[i] = (__u64)BPF_CORE_READ(d, d_name.name);
+		depth = i + 1;
+		dentry = parent;
+	}
+	__u32 off = 0;
+	for (int i = PATH_DEPTH - 1; i >= 0; i--) {
+		if (i >= depth)
+			continue;
+		if (off >= CAP - 2)
+			break;
+		dst->b[off++] = '/';
+		long n = bpf_probe_read_kernel_str(&dst->b[off], CAP - off, (void *)names[i]);
+		if (n <= 1)
+			break;
+		off += n - 1;
+	}
+	return off;
 }
 
 #define R_TRUNC (1 << 16)
@@ -483,6 +539,16 @@ int BPF_PROG(fl_sys_exit, struct pt_regs *regs, long ret)
 	struct sysmeta *m = bpf_map_lookup_elem(&meta, &nr);
 	if (!m)
 		return 0;
+	/* Entry captures can fail on pages not yet faulted in (a forked
+	 * child's string literals, for one): non-sleepable BPF cannot fault.
+	 * The syscall itself has read that memory by now, so try again. */
+	if ((e->flags & (F_FAULT0 | F_FAULT1)) && h->dpos == h->enter_dpos + e->dlen[0] + e->dlen[1]) {
+		h->dpos = h->enter_dpos;
+		e->dlen[0] = 0;
+		e->dlen[1] = 0;
+		e->flags &= ~(F_FAULT0 | F_FAULT1 | F_TRUNC0 | F_TRUNC1);
+		capture(h, e, m, 0, ret);
+	}
 	capture(h, e, m, CF_EXIT, ret);
 	e->ts_end = bpf_ktime_get_ns();
 	e->ret = ret;
@@ -532,7 +598,17 @@ int BPF_PROG(fl_exec, struct task_struct *p, int old_pid, struct linux_binprm *b
 	struct fl_hdr *h = ring_of(p, true);
 	if (!h)
 		return 0;
-	push(h, K_EXEC, 0, 0, 0, 0, 0, BPF_CORE_READ(bprm, filename));
+	/* Record the executed file's real path (filename may be relative) and
+	 * its inode, so userspace can find it even after the process is gone. */
+	struct dentry *d = BPF_CORE_READ(bprm, file, f_path.dentry);
+	__u64 ino = BPF_CORE_READ(d, d_inode, i_ino);
+	int n = file_path(arena(h, h->dpos), (__u64)d);
+	push(h, K_EXEC, ino, 0, 0, 0, 0, 0);
+	if (n > 0) {
+		struct fl_event *e = slot(h, h->head - 1);
+		e->dlen[0] = n & (2 * CAP - 1);
+		h->dpos += n & (2 * CAP - 1);
+	}
 	return 0;
 }
 
@@ -587,5 +663,173 @@ int BPF_PROG(fl_signal_deliver, int sig, struct kernel_siginfo *info)
 	push(h, K_SIGNAL, sig, (__u32)si.code, pid, uid, si.u0, comm);
 	if (s)
 		bpf_map_delete_elem(&senders, &k);
+	return 0;
+}
+
+/* ------------------------------------------------------------------ crashes
+ *
+ * Watch mode has no ptrace to freeze a dying process, so the moment a fatal
+ * signal is delivered this program captures what userspace needs to unwind
+ * and symbolize the crash: user registers, the faulting instruction, a copy
+ * of the stack, and the memory map. The rings themselves outlive the process
+ * in the LRU map. Loaded only in watch mode.
+ */
+
+#define STACK_BYTES 16384
+#define MAX_VMA 64
+#define VM_EXEC 0x4
+
+extern int bpf_iter_task_vma_new(struct bpf_iter_task_vma *it, struct task_struct *task, __u64 addr) __weak __ksym;
+extern struct vm_area_struct *bpf_iter_task_vma_next(struct bpf_iter_task_vma *it) __weak __ksym;
+extern void bpf_iter_task_vma_destroy(struct bpf_iter_task_vma *it) __weak __ksym;
+
+struct vma_rec {
+	__u64 start, end, pgoff, ino;
+	__u32 dev, flags;
+	char name[48];
+};
+
+struct crash_rec {
+	__u32 tgid, tid;
+	__s32 sig, code;
+	__u64 addr, ts;
+	__u64 regs[21]; /* struct pt_regs, x86-64 order: r15 ... ss */
+	__u8 code_bytes[16];
+	char comm[16];
+	__u64 sp;
+	__u32 stack_len, nvma;
+	__s32 vma_status; /* 1: no VMA iterator kfuncs; <0: iterator error */
+	__u32 exe_len;
+	__u64 exe_ino;
+	char exe[2 * CAP]; /* the executable's path from its mount's root */
+	struct vma_rec vmas[MAX_VMA];
+	__u8 stack[STACK_BYTES];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 22);
+} crashes SEC(".maps");
+
+struct crash_info {
+	__u32 tid;
+	__s32 sig, code;
+	__u32 pad;
+	__u64 addr, ts;
+};
+
+/* Fatal signals delivered and not yet acted on, by tgid. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, __u32);
+	__type(value, struct crash_info);
+} pending SEC(".maps");
+
+/* Delivery happens with the signal lock held and interrupts off, where the
+ * memory map cannot be walked: note the crash here, capture it in
+ * do_group_exit, which every fatal signal reaches next. */
+SEC("tp_btf/signal_deliver")
+int BPF_PROG(fl_crash, int sig, struct kernel_siginfo *info, struct k_sigaction *ka)
+{
+	struct task_struct *t = bpf_get_current_task_btf();
+	if (sig < 1 || sig > 63 || !(report_mask & (1ULL << sig)) || !recorded(t))
+		return 0;
+	if (sig != 9 && BPF_CORE_READ(ka, sa.sa_handler) != 0)
+		return 0; /* handled or ignored: not (yet) fatal */
+	struct {
+		__s32 signo, err, code, pad;
+		__u64 u0;
+	} si = {};
+	bpf_probe_read_kernel(&si, sizeof(si), info);
+	struct crash_info ci = { .tid = t->pid, .sig = sig, .code = si.code, .addr = si.u0, .ts = bpf_ktime_get_ns() };
+	__u32 tgid = t->tgid;
+	bpf_map_update_elem(&pending, &tgid, &ci, BPF_NOEXIST);
+	return 0;
+}
+
+SEC("fentry/do_group_exit")
+int BPF_PROG(fl_group_exit, int exit_code)
+{
+	struct task_struct *t = bpf_get_current_task_btf();
+	__u32 tgid = t->tgid;
+	struct crash_info *ci = bpf_map_lookup_elem(&pending, &tgid);
+	if (!ci)
+		return 0;
+	struct crash_rec *c = bpf_ringbuf_reserve(&crashes, sizeof(*c), 0);
+	if (!c) {
+		bpf_map_delete_elem(&pending, &tgid);
+		return 0;
+	}
+	c->tgid = tgid;
+	c->tid = t->pid;
+	c->sig = ci->sig;
+	c->code = ci->code;
+	c->addr = ci->addr;
+	c->ts = ci->ts;
+	bpf_map_delete_elem(&pending, &tgid);
+	bpf_probe_read_kernel(c->regs, sizeof(c->regs), (void *)bpf_task_pt_regs(t));
+	bpf_get_current_comm(c->comm, sizeof(c->comm));
+	__u64 ip = c->regs[16], sp = c->regs[19];
+	c->sp = sp;
+	if (bpf_probe_read_user(c->code_bytes, sizeof(c->code_bytes), (void *)ip))
+		__builtin_memset(c->code_bytes, 0, sizeof(c->code_bytes));
+	struct dentry *exe = BPF_CORE_READ(t, mm, exe_file, f_path.dentry);
+	c->exe_ino = BPF_CORE_READ(exe, d_inode, i_ino);
+	c->exe_len = exe ? file_path((struct capwin *)c->exe, (__u64)exe) : 0;
+
+	/* Executable mappings (for unwinding and symbolization), plus the ones
+	 * holding the fault address and the stack pointer. */
+	__u64 stack_end = sp + STACK_BYTES;
+	__u32 n = 0;
+	struct bpf_iter_task_vma it;
+	struct vm_area_struct *v;
+	c->vma_status = 1;
+	if (bpf_ksym_exists(bpf_iter_task_vma_new)) {
+		c->vma_status = bpf_iter_task_vma_new(&it, t, 0);
+		while ((v = bpf_iter_task_vma_next(&it))) {
+			if (n >= MAX_VMA)
+				break;
+			__u64 start = v->vm_start, end = v->vm_end, flags = v->vm_flags;
+			bool has_sp = sp >= start && sp < end;
+			if (has_sp)
+				stack_end = end;
+			if (!(flags & VM_EXEC) && !has_sp && !(c->addr >= start && c->addr < end))
+				continue;
+			struct vma_rec *r = &c->vmas[n];
+			r->start = start;
+			r->end = end;
+			r->pgoff = v->vm_pgoff;
+			r->flags = flags;
+			r->ino = 0;
+			r->dev = 0;
+			r->name[0] = 0;
+			struct file *f = v->vm_file;
+			if (f) {
+				r->ino = BPF_CORE_READ(f, f_inode, i_ino);
+				r->dev = BPF_CORE_READ(f, f_inode, i_sb, s_dev);
+				bpf_probe_read_kernel_str(r->name, sizeof(r->name), BPF_CORE_READ(f, f_path.dentry, d_name.name));
+			}
+			n++;
+		}
+		bpf_iter_task_vma_destroy(&it);
+	}
+	c->nvma = n;
+
+	/* Copy the stack up to the end of its mapping; without the mapping,
+	 * try smaller sizes until one fits. */
+	__u64 len = stack_end > sp ? stack_end - sp : 0;
+	if (len > STACK_BYTES)
+		len = STACK_BYTES;
+	c->stack_len = 0;
+	if (len && !bpf_probe_read_user(c->stack, len, (void *)sp))
+		c->stack_len = len;
+	else if (!bpf_probe_read_user(c->stack, 8192, (void *)sp))
+		c->stack_len = 8192;
+	else if (!bpf_probe_read_user(c->stack, 4096, (void *)sp))
+		c->stack_len = 4096;
+	else if (!bpf_probe_read_user(c->stack, 4096 - (sp & 4095), (void *)sp))
+		c->stack_len = 4096 - (sp & 4095);
+	bpf_ringbuf_submit(c, 0);
 	return 0;
 }
