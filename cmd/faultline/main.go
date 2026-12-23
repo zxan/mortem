@@ -9,16 +9,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/zxan/faultline/internal/bpfrec"
-	"github.com/zxan/faultline/internal/event"
-	"github.com/zxan/faultline/internal/forensic"
+	"github.com/zxan/faultline/internal/proc"
 	"github.com/zxan/faultline/internal/ptrace"
 	"github.com/zxan/faultline/internal/report"
 	"github.com/zxan/faultline/internal/sys"
@@ -30,6 +31,7 @@ const usage = `faultline — a flight recorder for native Linux processes
 
 Usage:
   faultline run [flags] [--] PROGRAM [ARGS...]   record PROGRAM; explain how it ended
+  faultline attach [flags] PID                   watch a running process; explain how it ends
   faultline watch [flags]                        record every process; report each crash (root)
   faultline show [flags] [REPORT.json]           render a saved report (default: the latest)
   faultline version
@@ -51,6 +53,8 @@ func main() {
 		err = cmdShow(os.Args[2:])
 	case "watch":
 		err = cmdWatch(os.Args[2:])
+	case "attach":
+		code, err = cmdAttach(os.Args[2:])
 	case "version", "--version":
 		fmt.Println("faultline", version)
 	case "-h", "--help", "help":
@@ -101,17 +105,8 @@ func (o *outputFlags) render(r *report.Report) error {
 
 func cmdRun(args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var (
-		out      outputFlags
-		when     = fs.String("report", "fail", "when to report: crash, fail (crash or nonzero exit), always")
-		backend  = fs.String("backend", "auto", "recorder: auto (ebpf when privileged, else ptrace), ebpf, ptrace")
-		syscalls = fs.String("syscalls", "", "syscalls to record: default, all, none, or a list like 'default,+futex,-read' (default: all for ebpf, default for ptrace)")
-		ring     = fs.Int("ring", 0, "events kept per thread, a power of two (default: 512 ebpf, 1024 ptrace)")
-		capture  = fs.Int("capture", 256, "bytes of each payload (paths, buffers) to keep (ptrace; ebpf always keeps 256)")
-		save     = fs.String("save", "", "directory for JSON reports (default: $XDG_STATE_HOME/faultline)")
-		quiet    = fs.Bool("q", false, "do not print the report; only save it")
-	)
-	out.register(fs)
+	var tf traceFlags
+	tf.register(fs)
 	fs.Usage = func() {
 		fmt.Fprint(os.Stderr, "Usage: faultline run [flags] [--] PROGRAM [ARGS...]\n\nFlags:\n")
 		fs.PrintDefaults()
@@ -124,101 +119,60 @@ func cmdRun(args []string) (int, error) {
 		fs.Usage()
 		return 2, nil
 	}
-	policy, ok := map[string]ptrace.Policy{"crash": ptrace.OnCrash, "fail": ptrace.OnFailure, "always": ptrace.Always}[*when]
-	if !ok {
-		return 2, fmt.Errorf("bad -report %q", *when)
-	}
-	useBPF := false
-	switch *backend {
-	case "ebpf":
-		if err := bpfrec.Supported(); err != nil {
-			return 1, fmt.Errorf("ebpf backend: %w", err)
-		}
-		useBPF = true
-	case "auto":
-		useBPF = bpfrec.Supported() == nil
-	case "ptrace":
-	default:
-		return 2, fmt.Errorf("bad -backend %q", *backend)
-	}
-	spec := *syscalls
-	if spec == "" {
-		spec = map[bool]string{true: "all", false: "default"}[useBPF]
-	}
-	trace, err := parseSyscalls(spec)
-	if err != nil {
-		return 2, err
-	}
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
 		return 127, err
 	}
-
-	var geo event.Geometry
-	if useBPF {
-		geo = bpfrec.DefaultGeometry
-		if *ring > 0 {
-			geo.Events = *ring
-			geo.Arena = 8192
-		}
-	} else {
-		n := *ring
-		if n == 0 {
-			n = 1024
-		}
-		geo = event.Geometry{Events: n, Arena: nextPow2(n * 64), MaxCap: *capture}
+	tr, code, err := tf.setup(true)
+	if err != nil {
+		return code, err
 	}
-	rec := report.Recorder{Backend: "ptrace", RingEvents: geo.Events, Syscalls: "none"}
-	if trace != nil {
-		rec.Syscalls = forensic.Describe(trace)
-	} else {
-		rec.Backend = "none"
-	}
-	sess := forensic.NewSession(rec)
-	defer sess.Cache.Close()
-	cfg := ptrace.Config{Geometry: geo, Record: trace != nil, Trace: trace, Policy: policy, Frozen: sess.Frozen}
-	if useBPF && trace != nil {
-		br, err := bpfrec.Load(bpfrec.Options{Geometry: geo, Trace: trace})
-		if err != nil {
-			return 1, err
-		}
-		defer br.Close()
-		sess.Recorder.Backend = "ebpf"
-		cfg.Record = false // ptrace only freezes; the kernel records
-		cfg.Started = br.Track
-		cfg.Frozen = func(snap *ptrace.Snapshot) {
-			if rings, err := br.Rings(snap.Pid); err == nil {
-				snap.Events = event.Merge(rings)
-			}
-			sess.Frozen(snap)
-		}
-	}
-	res, err := ptrace.Run(cfg, append([]string{path}, argv[1:]...), &os.ProcAttr{
+	defer tr.close()
+	res, err := ptrace.Run(tr.cfg, append([]string{path}, argv[1:]...), &os.ProcAttr{
 		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}, Env: os.Environ()})
 	if err != nil {
 		return 1, err
 	}
-
-	dir := *save
-	if dir == "" {
-		dir = stateDir()
-	}
-	for _, snap := range res.Snapshots {
-		r := sess.Report(snap)
-		file, serr := saveReport(dir, r)
-		if !*quiet {
-			if err := out.render(r); err != nil {
-				return 1, err
-			}
-		}
-		switch {
-		case serr != nil:
-			fmt.Fprintf(os.Stderr, "faultline: could not save report: %v\n", serr)
-		case !*quiet && out.format == "text":
-			fmt.Fprintf(os.Stderr, "\n  report saved to %s\n", file)
-		}
+	if err := tr.finish(res); err != nil {
+		return 1, err
 	}
 	return exitCode(res.Status), nil
+}
+
+func cmdAttach(args []string) (int, error) {
+	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
+	var tf traceFlags
+	tf.register(fs)
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr, "Usage: faultline attach [flags] PID\n\nWatch a running process until it exits (or ^C, which detaches cleanly).\nCrashes are always caught; history needs the eBPF backend (root).\n\nFlags:\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2, nil
+	}
+	pid, err := strconv.Atoi(fs.Arg(0))
+	if err != nil || pid <= 0 {
+		fs.Usage()
+		return 2, nil
+	}
+	tr, code, err := tf.setup(false)
+	if err != nil {
+		return code, err
+	}
+	defer tr.close()
+	if tr.br == nil {
+		fmt.Fprintln(os.Stderr, "faultline: no eBPF recorder (needs root): crashes will be caught, but without history")
+	}
+	detach := make(chan struct{})
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	go func() { <-stop; close(detach) }()
+	fmt.Fprintf(os.Stderr, "faultline: attached to %d (%s); ^C to detach\n", pid, strings.Join(proc.Cmdline(pid), " "))
+	res, err := ptrace.Attach(tr.cfg, pid, detach)
+	if err != nil {
+		return 1, err
+	}
+	return 0, tr.finish(res)
 }
 
 func exitCode(ws unix.WaitStatus) int {

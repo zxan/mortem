@@ -711,6 +711,39 @@ struct {
 	__uint(max_entries, 1 << 22);
 } crashes SEC(".maps");
 
+#define VMA_KEEP 1
+#define VMA_HAS_SP 2
+
+/* vma_fill describes one mapping in r. It keeps executable mappings (to
+ * unwind and symbolize) and the ones holding the stack pointer or the fault
+ * address; the rest are skipped. */
+__noinline int vma_fill(struct vma_rec *r, __u64 vma, __u64 sp, __u64 addr)
+{
+	struct vm_area_struct *v = (void *)vma;
+	int res = 0;
+
+	if (!r)
+		return 0;
+	r->start = BPF_CORE_READ(v, vm_start);
+	r->end = BPF_CORE_READ(v, vm_end);
+	r->flags = BPF_CORE_READ(v, vm_flags);
+	if (sp >= r->start && sp < r->end)
+		res |= VMA_HAS_SP;
+	if (!(r->flags & VM_EXEC) && !res && !(addr >= r->start && addr < r->end))
+		return res;
+	r->pgoff = BPF_CORE_READ(v, vm_pgoff);
+	r->ino = 0;
+	r->dev = 0;
+	r->name[0] = 0;
+	struct file *f = BPF_CORE_READ(v, vm_file);
+	if (f) {
+		r->ino = BPF_CORE_READ(f, f_inode, i_ino);
+		r->dev = BPF_CORE_READ(f, f_inode, i_sb, s_dev);
+		bpf_probe_read_kernel_str(r->name, sizeof(r->name), BPF_CORE_READ(f, f_path.dentry, d_name.name));
+	}
+	return res | VMA_KEEP;
+}
+
 struct crash_info {
 	__u32 tid;
 	__s32 sig, code;
@@ -790,27 +823,17 @@ int BPF_PROG(fl_group_exit, int exit_code)
 		while ((v = bpf_iter_task_vma_next(&it))) {
 			if (n >= MAX_VMA)
 				break;
-			__u64 start = v->vm_start, end = v->vm_end, flags = v->vm_flags;
-			bool has_sp = sp >= start && sp < end;
-			if (has_sp)
-				stack_end = end;
-			if (!(flags & VM_EXEC) && !has_sp && !(c->addr >= start && c->addr < end))
-				continue;
-			struct vma_rec *r = &c->vmas[n];
-			r->start = start;
-			r->end = end;
-			r->pgoff = v->vm_pgoff;
-			r->flags = flags;
-			r->ino = 0;
-			r->dev = 0;
-			r->name[0] = 0;
-			struct file *f = v->vm_file;
-			if (f) {
-				r->ino = BPF_CORE_READ(f, f_inode, i_ino);
-				r->dev = BPF_CORE_READ(f, f_inode, i_sb, s_dev);
-				bpf_probe_read_kernel_str(r->name, sizeof(r->name), BPF_CORE_READ(f, f_path.dentry, d_name.name));
-			}
-			n++;
+			/* The body is a global function so the verifier checks it
+			 * once instead of once per value of n. */
+			__u64 vma = 0;
+			/* Pass the pointer as a plain number: global functions take
+			 * scalars, and vma_fill only dereferences it via probe reads. */
+			bpf_probe_read_kernel(&vma, sizeof(vma), &v);
+			int res = vma_fill(&c->vmas[n], vma, sp, c->addr);
+			if (res & VMA_HAS_SP)
+				stack_end = c->vmas[n].end;
+			if (res & VMA_KEEP)
+				n++;
 		}
 		bpf_iter_task_vma_destroy(&it);
 	}

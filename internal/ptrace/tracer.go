@@ -109,6 +109,8 @@ type process struct {
 
 type tracer struct {
 	cfg     Config
+	poll    bool          // attach mode: poll wait4 so a detach request is noticed
+	detach  chan struct{} // closed to ask an attach-mode trace to let go
 	threads map[int]*thread
 	procs   map[int]*process
 	root    int
@@ -261,19 +263,45 @@ func (t *tracer) addThread(tid, tgid int) *thread {
 
 func (t *tracer) memOf(tgid int) proc.Mem { return proc.Mem{Pid: tgid} }
 
+var errDetach = errors.New("ptrace: detach requested")
+
 func (t *tracer) next() (int, unix.WaitStatus, error) {
 	if len(t.pending) > 0 {
 		s := t.pending[0]
 		t.pending = t.pending[1:]
 		return s.tid, s.ws, nil
 	}
-	return wait4(-1)
+	if !t.poll {
+		return wait4(-1)
+	}
+	// Attach mode traces no syscalls, so stops are rare and polling costs
+	// nothing measurable; it lets a detach request through, which a
+	// blocking wait4 on the tracer thread would not.
+	for delay := time.Millisecond; ; {
+		var ws unix.WaitStatus
+		p, err := unix.Wait4(-1, &ws, unix.WALL|unix.WNOHANG, nil)
+		if p > 0 || (err != nil && err != unix.EINTR) {
+			return p, ws, err
+		}
+		select {
+		case <-t.detach:
+			return 0, 0, errDetach
+		case <-time.After(delay):
+		}
+		if delay < 20*time.Millisecond {
+			delay *= 2
+		}
+	}
 }
 
 func (t *tracer) loop() {
 	for len(t.threads) > 0 {
 		tid, ws, err := t.next()
 		if err != nil {
+			if errors.Is(err, errDetach) {
+				t.letGo()
+				return
+			}
 			if errors.Is(err, unix.ECHILD) {
 				return
 			}
@@ -281,6 +309,93 @@ func (t *tracer) loop() {
 		}
 		t.handle(tid, ws)
 	}
+}
+
+// Attach traces a running process (every thread, and everything it starts
+// from now on) until it exits or detach is closed. It never injects a
+// seccomp filter: a filter cannot be removed, and without a tracer its
+// SECCOMP_RET_TRACE would make the selected syscalls fail with ENOSYS, so
+// detaching would break the process. Attach therefore catches crashes but
+// records history only through another recorder (eBPF).
+func Attach(cfg Config, pid int, detach chan struct{}) (*Result, error) {
+	if cfg.KeepDeadThreads == 0 {
+		cfg.KeepDeadThreads = 16
+	}
+	cfg.Record = false
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	t := &tracer{cfg: cfg, threads: map[int]*thread{}, procs: map[int]*process{},
+		base: time.Now(), poll: true, detach: detach, root: pid}
+	t.baseNs = monoNow()
+	t.procs[pid] = &process{argv: proc.Cmdline(pid)}
+	opts := optSysGood | optFork | optVfork | optClone | optExec | optExit
+	// Threads may be created while we seize: repeat until the set is stable.
+	// Threads they create later are attached automatically (TRACECLONE).
+	for changed := true; changed; {
+		changed = false
+		tids, err := proc.Tasks(pid)
+		if err != nil {
+			return nil, err
+		}
+		for _, tid := range tids {
+			if t.threads[tid] != nil {
+				continue
+			}
+			if err := seize(tid, opts); err != nil {
+				if len(t.threads) == 0 {
+					return nil, fmt.Errorf("ptrace: attaching to %d: %w", pid, err)
+				}
+				continue // exited meanwhile
+			}
+			t.addThread(tid, pid)
+			changed = true
+		}
+	}
+	if cfg.Started != nil {
+		if err := cfg.Started(pid); err != nil {
+			t.letGo()
+			return nil, err
+		}
+	}
+	t.loop()
+	return &t.res, nil
+}
+
+// letGo detaches from every thread, delivering any signal that was caught
+// in flight.
+func (t *tracer) letGo() {
+	for tid := range t.threads {
+		if t.isPending(tid) {
+			continue
+		}
+		interrupt(tid)
+	}
+	for tid := range t.threads {
+		sig := 0
+		for _, p := range t.pending {
+			if p.tid == tid && p.ws.Stopped() && ptraceEvent(p.ws) == 0 && p.ws.StopSignal() != syscallTrap {
+				sig = int(p.ws.StopSignal())
+			}
+		}
+		if !t.isPending(tid) {
+			for {
+				_, ws, err := wait4(tid)
+				if err != nil || !ws.Stopped() {
+					break
+				}
+				if ptraceEvent(ws) == eventStop {
+					break
+				}
+				if ptraceEvent(ws) == 0 && ws.StopSignal() != syscallTrap {
+					sig = int(ws.StopSignal()) // a signal arrived meanwhile: pass it on
+					break
+				}
+				cont(tid, 0) // some other event: let it pass, wait for the interrupt
+			}
+		}
+		detach(tid, sig)
+	}
+	t.threads = map[int]*thread{}
 }
 
 func (t *tracer) drain() {

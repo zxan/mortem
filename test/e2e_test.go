@@ -62,17 +62,23 @@ func compile(t *testing.T, src string, flags ...string) string {
 	return out
 }
 
-// run executes faultline on a program and returns its reports and exit code.
+// run executes 'faultline run' on a program and returns its reports and
+// exit code.
 func run(t *testing.T, prog string, extra ...string) ([]*report.Report, int) {
 	t.Helper()
-	args := []string{"run", "--format", "json", "--save", filepath.Join(work, "reports")}
+	return run2(t, "run", append(extra, prog)...)
+}
+
+// run2 executes a faultline subcommand; the last argument is its target.
+func run2(t *testing.T, sub string, rest ...string) ([]*report.Report, int) {
+	t.Helper()
+	args := []string{sub, "--format", "json", "--save", filepath.Join(work, "reports")}
 	// FAULTLINE_BACKEND=ebpf runs the whole suite against the eBPF recorder
 	// (needs root; see scripts/vmtest.sh).
 	if b := os.Getenv("FAULTLINE_BACKEND"); b != "" {
 		args = append(args, "--backend", b)
 	}
-	args = append(args, extra...)
-	args = append(args, prog)
+	args = append(args, rest...)
 	cmd := exec.Command(bin, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -376,5 +382,76 @@ func TestWatch(t *testing.T) {
 	}
 	if r := got["closerace"]; r != nil && find(r, "cause.use-after-close") == nil {
 		t.Errorf("closerace: history should show the cross-thread close: %v", ids(r))
+	}
+}
+
+// canAttach skips a test when Yama forbids attaching to a non-child.
+func canAttach(t *testing.T) {
+	t.Helper()
+	b, _ := os.ReadFile("/proc/sys/kernel/yama/ptrace_scope")
+	if s := strings.TrimSpace(string(b)); s != "" && s != "0" && os.Geteuid() != 0 {
+		t.Skipf("kernel.yama.ptrace_scope=%s forbids attaching to a non-child without root", s)
+	}
+}
+
+// startReady starts a program and waits for it to print "ready".
+func startReady(t *testing.T, prog string, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(prog, args...)
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 16)
+	if n, _ := out.Read(buf); !strings.Contains(string(buf[:n]), "ready") {
+		t.Fatalf("target did not start: %q", buf[:n])
+	}
+	return cmd
+}
+
+func TestAttachCatchesCrash(t *testing.T) {
+	canAttach(t)
+	target := startReady(t, compile(t, "latecrash.c"))
+	defer target.Wait()
+	reps, code := run2(t, "attach", fmt.Sprint(target.Process.Pid))
+	if code != 0 || len(reps) != 1 {
+		t.Fatalf("attach: exit %d, %d reports", code, len(reps))
+	}
+	r := reps[0]
+	if ids := ids(r); len(ids) == 0 || ids[0] != "segv.null" {
+		t.Fatalf("first finding %v, want segv.null", ids)
+	}
+	if th := trigger(r); frame(th, "main") == nil {
+		t.Errorf("stack should reach main: %+v", th.Frames)
+	}
+	if os.Getenv("FAULTLINE_BACKEND") == "ebpf" {
+		found := false
+		for _, e := range r.Events {
+			found = found || strings.Contains(e.Text, "/nonexistent/state.db")
+		}
+		if !found {
+			t.Error("eBPF attach should record history from the moment of attaching")
+		}
+	}
+}
+
+func TestAttachDetaches(t *testing.T) {
+	canAttach(t)
+	target := startReady(t, compile(t, "latecrash.c"), "exit")
+	cmd := exec.Command(bin, "attach", "--save", filepath.Join(work, "reports"), fmt.Sprint(target.Process.Pid))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	cmd.Process.Signal(os.Interrupt)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("faultline attach did not exit cleanly after ^C: %v\n%s", err, stderr.String())
+	}
+	// The target must carry on unharmed and exit with its own status.
+	err := target.Wait()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 7 {
+		t.Fatalf("target after detach: %v (want exit status 7)", err)
 	}
 }

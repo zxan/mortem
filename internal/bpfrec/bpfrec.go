@@ -114,7 +114,16 @@ func Load(o Options) (*Recorder, error) {
 			return nil, fmt.Errorf("bpfrec: setting %s: %w", name, err)
 		}
 	}
-	coll, err := ebpf.NewCollection(spec)
+	var copts ebpf.CollectionOptions
+	if os.Getenv("FAULTLINE_VERIFIER_STATS") != "" {
+		copts.Programs.LogLevel = ebpf.LogLevelStats
+	}
+	coll, err := ebpf.NewCollectionWithOptions(spec, copts)
+	if err == nil && copts.Programs.LogLevel != 0 {
+		for name, p := range coll.Programs {
+			fmt.Fprintf(os.Stderr, "verifier: %-20s %s", name, p.VerifierLog)
+		}
+	}
 	if err != nil {
 		var ve *ebpf.VerifierError
 		if errors.As(err, &ve) {
