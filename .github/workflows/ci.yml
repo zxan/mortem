@@ -19,6 +19,7 @@ jobs:
           go vet ./...
       - name: Unit and end-to-end tests (ptrace recorder)
         run: go test -race -count=1 ./...
+      - name: Kernel
+        run: uname -a
       - name: End-to-end tests (eBPF recorder, as root)
-        run: sudo -E env "PATH=$PATH" FAULTLINE_BACKEND=ebpf go test -count=1 -v ./test/ 2>&1 | tail -40; exit ${PIPESTATUS[0]}
-        shell: bash
+        run: sudo -E env "PATH=$PATH" FAULTLINE_BACKEND=ebpf go test -count=1 ./test/
