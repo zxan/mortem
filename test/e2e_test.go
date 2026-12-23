@@ -174,7 +174,10 @@ var scenarios = []scenario{
 		match: []string{"Assertion failed: b != 0", `checked_div at .*assertfail\.c:6`}},
 	{src: "doublefree.c", code: 134, fault: "abort.heap", match: []string{`double free detected`, `conn_close`}},
 	{src: "recurse.c", code: 139, fault: "segv.stack", match: []string{`walk appears \d+ times`}},
-	{src: "wildptr.c", code: 139, fault: "segv.gp", match: []string{`non-canonical`, `0xdeadbeef`}},
+	// 0xdeadbeef0008 is non-canonical with 4-level paging (a #GP, which the
+	// kernel reports without an address) but canonical with 5-level paging
+	// (an ordinary fault at that address): both are right, per machine.
+	{src: "wildptr.c", code: 139, fault: "segv.gp|segv.wild", match: []string{`0xdeadbeef`}},
 	{src: "rodata.c", code: 139, fault: "segv.readonly", match: []string{`\.rodata`, `shout`}},
 	{src: "nullfn.c", code: 139, fault: "segv.jump", match: []string{`NULL function pointer`, `dispatch \(nullfn\.c:6\)`},
 		check: func(t *testing.T, r *report.Report) {
@@ -223,7 +226,7 @@ func TestScenarios(t *testing.T) {
 			}
 			r := reps[0]
 			got := ids(r)
-			if len(got) == 0 || got[0] != sc.fault {
+			if len(got) == 0 || !regexp.MustCompile("^("+sc.fault+")$").MatchString(got[0]) {
 				t.Fatalf("first finding %v, want %s", got, sc.fault)
 			}
 			for _, c := range sc.causes {
