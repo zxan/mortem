@@ -455,3 +455,24 @@ func TestAttachDetaches(t *testing.T) {
 		t.Fatalf("target after detach: %v (want exit status 7)", err)
 	}
 }
+
+func TestGoPanic(t *testing.T) {
+	out := filepath.Join(work, "gopanic")
+	cmd := exec.Command("go", "build", "-o", out, "main.go")
+	cmd.Dir = filepath.Join("..", "testdata", "progs", "gopanic")
+	cmd.Env = append(os.Environ(), "GO111MODULE=off")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, b)
+	}
+	reps, code := run(t, out)
+	if code != 2 || len(reps) != 1 {
+		t.Fatalf("exit %d, %d reports", code, len(reps))
+	}
+	f := reps[0].Findings[0]
+	if f.ID != "go.panic" || !strings.Contains(f.Title, "nil pointer dereference") || !strings.Contains(f.Detail, "main.main at ") {
+		t.Errorf("want a Go panic finding naming main.main, got %+v", f)
+	}
+	if find(reps[0], "cause.failed-call") == nil {
+		t.Errorf("the failed open of the config should be a cause: %v", ids(reps[0]))
+	}
+}

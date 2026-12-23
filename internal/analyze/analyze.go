@@ -473,6 +473,10 @@ func (a *analyzer) abort() {
 	}
 	out := a.outputEvents(2)
 	f := report.Finding{Kind: "fault", Basis: report.Observed, Events: out}
+	if gp := a.goPanic(); gp != nil { // GOTRACEBACK=crash
+		a.add(*gp)
+		return
+	}
 	switch {
 	case has("__assert_fail", "__assert_perror_fail"):
 		f.ID, f.Title = "abort.assert", "Assertion failed"
@@ -572,8 +576,40 @@ func (a *analyzer) killed() {
 	a.add(f)
 }
 
+var (
+	goPanicRe = regexp.MustCompile(`(?m)^(panic|fatal error): (.+)$`)
+	goFrameRe = regexp.MustCompile(`goroutine \d+ \[running\]:\n([^\n]+)\n\t([^ \n]+)`)
+)
+
+// goPanic recognises a Go runtime panic or fatal error in the stderr output.
+func (a *analyzer) goPanic() *report.Finding {
+	out := a.lastOutput(2, 1<<20)
+	m := goPanicRe.FindStringSubmatch(out)
+	if m == nil {
+		return nil
+	}
+	f := &report.Finding{ID: "go.panic", Kind: "fault", Basis: report.Observed, Events: a.outputEvents(2),
+		Title: "Go " + map[string]string{"panic": "panic", "fatal error": "fatal error"}[m[1]] + ": " + m[2]}
+	if fm := goFrameRe.FindStringSubmatch(out[strings.Index(out, m[0]):]); fm != nil {
+		fn := strings.TrimSuffix(fm[1], "(...)")
+		if i := strings.LastIndexByte(fn, '('); i > 0 {
+			fn = fn[:i]
+		}
+		f.Detail = fmt.Sprintf("In %s at %s.", fn, fm[2])
+	}
+	if strings.Contains(m[2], "nil pointer dereference") {
+		f.Detail = strings.TrimSpace(f.Detail + " The Go runtime caught the SIGSEGV and turned it into this panic.")
+	}
+	return f
+}
+
 func (a *analyzer) exit() {
 	code := *a.r.Trigger.ExitCode
+	if gp := a.goPanic(); gp != nil {
+		gp.Detail = strings.TrimSpace(gp.Detail + fmt.Sprintf(" The process exited with status %d.", code))
+		a.add(*gp)
+		return
+	}
 	f := report.Finding{ID: "exit", Kind: "fault", Basis: report.Observed,
 		Title: fmt.Sprintf("Exited with status %d", code)}
 	if fr := a.firstUserFrame(); fr != nil {
@@ -715,8 +751,15 @@ func (a *analyzer) suspects() {
 			continue
 		}
 		s := suspicion(e)
-		if s <= 0 {
+		if s <= 0 || a.probeBurst(i) {
 			continue
+		}
+		// A failure the thread made many calls after is less likely to be
+		// the one that ended it, unless it is a resource failure.
+		if after := a.callsAfter(i); after > 64 && s < 60 {
+			continue
+		} else if after < 8 {
+			s += 8
 		}
 		if e.TID == a.r.Trigger.TID {
 			s += 10
@@ -763,6 +806,49 @@ func (a *analyzer) blocked() {
 }
 
 // ------------------------------------------------------------------ helpers
+
+// probeBurst reports whether a failed lookup is part of a search: the same
+// thread's neighbouring syscall is also a failed lookup (an interpreter
+// looking for its config in several places, the loader walking its path).
+func (a *analyzer) probeBurst(i int) bool {
+	if !isLookup(a.r.Events[i].Name) {
+		return false
+	}
+	tid := a.r.Events[i].TID
+	for _, dir := range []int{-1, 1} {
+		for j := i + dir; j >= 0 && j < len(a.r.Events); j += dir {
+			e := &a.r.Events[j]
+			if e.TID != tid || e.Kind != "syscall" {
+				continue
+			}
+			if isLookup(e.Name) && e.Errno != "" {
+				return true
+			}
+			break
+		}
+	}
+	return false
+}
+
+func isLookup(name string) bool {
+	switch name {
+	case "open", "openat", "openat2", "stat", "lstat", "newfstatat", "statx", "access", "faccessat",
+		"faccessat2", "readlink", "readlinkat", "execve", "execveat":
+		return true
+	}
+	return false
+}
+
+// callsAfter counts the syscalls the same thread made after event i.
+func (a *analyzer) callsAfter(i int) int {
+	n := 0
+	for j := i + 1; j < len(a.r.Events); j++ {
+		if a.r.Events[j].TID == a.r.Events[i].TID && a.r.Events[j].Kind == "syscall" {
+			n++
+		}
+	}
+	return n
+}
 
 // recentCalls returns the indices of a thread's last n syscalls.
 func (a *analyzer) recentCalls(tid, n int) map[int]bool {
@@ -820,7 +906,7 @@ func suspicion(e *report.Event) int {
 		}
 	}
 	switch e.Name {
-	case "access", "faccessat", "faccessat2", "stat", "lstat", "newfstatat", "statx", "readlink", "readlinkat", "ioctl", "prctl", "sched_setaffinity", "rt_sigaction", "getxattr", "lgetxattr", "fgetxattr":
+	case "access", "faccessat", "faccessat2", "stat", "lstat", "newfstatat", "statx", "readlink", "readlinkat", "ioctl", "prctl", "sched_setaffinity", "rt_sigaction", "getxattr", "lgetxattr", "fgetxattr", "setsockopt", "getsockopt", "capget", "setpriority", "sched_setscheduler", "mlock", "mlockall":
 		return 5
 	case "open", "openat", "openat2", "socket", "connect", "bind", "listen", "accept", "accept4", "execve", "mmap", "brk", "mremap", "write", "writev", "pwrite64", "sendto", "sendmsg", "read", "pread64", "readv", "recvfrom", "recvmsg", "fork", "clone", "clone3", "pipe", "pipe2", "dup2", "dup3", "chdir", "mkdir", "rename", "unlink", "unlinkat", "ftruncate", "fsync":
 		s := 40
@@ -939,29 +1025,52 @@ func (a *analyzer) firstUserFrame() *report.Frame {
 		return nil
 	}
 	for i := range a.th.Frames {
-		if a.th.Frames[i].User && a.th.Frames[i].Func != "_start" {
-			return &a.th.Frames[i]
+		if f := &a.th.Frames[i]; f.User && !runtimeFrame(f.Func) {
+			return f
 		}
 	}
 	return nil
+}
+
+// runtimeFrame reports functions of a statically linked language runtime
+// (Go's, or the C start-up code), which are in the program's own binary but
+// are not where its bugs are.
+func runtimeFrame(fn string) bool {
+	for _, p := range []string{"runtime.", "runtime/", "_rt0_", "_start", "internal/", "syscall."} {
+		if strings.HasPrefix(fn, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *analyzer) inSystemLib() bool {
 	return a.th != nil && len(a.th.Frames) > 0 && !a.th.Frames[0].User
 }
 
-// blameCall points at the program's call into the library that crashed.
+// blameCall points at the call into the library that crashed: from the
+// program if a frame belongs to it, else from the first other module (an
+// interpreter's extension, say).
 func (a *analyzer) blameCall() string {
 	lib := a.th.Frames[0]
 	u := a.firstUserFrame()
+	if u == nil {
+		for i := range a.th.Frames {
+			if f := &a.th.Frames[i]; f.Module != lib.Module && f.Func != "" {
+				u = f
+				break
+			}
+		}
+	}
 	if u == nil {
 		return ""
 	}
 	name := lib.Func
 	if name == "" {
-		name = "code in " + lib.Module
+		name = "code"
 	}
-	return fmt.Sprintf(" The crash is inside %s (%s), called from %s: the bad pointer was most likely passed in by that call.", name, lib.Module, frameText(u))
+	return fmt.Sprintf(" The crash is inside %s (%s), called from %s (%s): the bad pointer was most likely passed in by that call.",
+		name, shortFile(lib.Module), frameText(u), shortFile(u.Module))
 }
 
 // frameAfter returns the first frame below (called from) a frame whose

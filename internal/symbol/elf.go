@@ -211,9 +211,44 @@ func (f *File) Symbol(vaddr uint64) (Sym, bool) {
 	return s, true
 }
 
-// Demangle makes C++ and Rust symbols readable, dropping parameter lists.
+// Demangle makes C++ and Rust symbols readable, dropping parameter lists and
+// the suffixes compilers give function clones (f.lto_priv.0, f.constprop.0,
+// f.cold, f.isra.0, f.part.3): a reader wants the source function.
 func Demangle(name string) string {
-	return demangle.Filter(name, demangle.NoParams, demangle.NoClones)
+	name = demangle.Filter(name, demangle.NoParams, demangle.NoClones)
+	for {
+		i := strings.LastIndexByte(name, '.')
+		if i <= 0 {
+			return name
+		}
+		suffix := name[i+1:]
+		if isDigits(suffix) {
+			if j := strings.LastIndexByte(name[:i], '.'); j > 0 && cloneSuffix[name[j+1:i]] {
+				name = name[:j]
+				continue
+			}
+			return name
+		}
+		if !cloneSuffix[suffix] {
+			return name
+		}
+		name = name[:i]
+	}
+}
+
+var cloneSuffix = map[string]bool{"lto_priv": true, "constprop": true, "isra": true, "part": true,
+	"cold": true, "localalias": true, "llvm": true, "specialized": true}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // debugFile locates separate debug information for f.
