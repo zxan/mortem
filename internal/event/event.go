@@ -77,7 +77,7 @@ func (e *Event) Name() string {
 
 // Failed reports whether a completed syscall returned an error.
 func (e *Event) Failed() bool {
-	return e.Kind == Syscall && e.Flags&FInflight == 0 && sys.IsError(e.Ret)
+	return e.Kind == Syscall && e.Flags&FInflight == 0 && sys.IsError(e.Ret) && !sys.Restarted(e.Ret)
 }
 
 // Errno returns "ENOENT" etc. for failed syscalls, else "".

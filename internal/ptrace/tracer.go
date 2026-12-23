@@ -434,19 +434,20 @@ func (t *tracer) onExec(th *thread) {
 
 func (t *tracer) onExit(th *thread) {
 	th.exiting = true
+	ts := t.now()
 	status := unix.WaitStatus(eventMsg(th.tid))
 	if th.ring != nil {
 		code := status.ExitStatus()
 		if status.Signaled() {
 			code = -int(status.Signal())
 		}
-		th.ring.Push(t.now(), event.ThreadExit, [6]uint64{uint64(code)}, nil)
+		th.ring.Push(ts, event.ThreadExit, [6]uint64{uint64(code)}, nil)
 	}
 	p := t.procs[th.tgid]
 	if p != nil && !p.snapped && status.Exited() {
 		code := status.ExitStatus()
 		if t.cfg.Policy == Always || (t.cfg.Policy == OnFailure && code != 0) {
-			t.snapshot(th, Exit, nil, int(status))
+			t.snapshot(th, Exit, nil, int(status), ts)
 		}
 	}
 	cont(th.tid, 0)
@@ -469,18 +470,19 @@ func (t *tracer) onEventStop(th *thread, sig unix.Signal) {
 }
 
 func (t *tracer) onSignal(th *thread, sig int) {
+	ts := t.now()
 	si, err := getSiginfo(th.tid)
 	if err == nil && th.ring != nil {
 		var who []byte
 		if sys.FromUser(si.Code) && si.Pid() > 0 {
 			who = []byte(proc.Comm(int(si.Pid()), int(si.Pid())))
 		}
-		th.ring.Push(t.now(), event.Signal, [6]uint64{uint64(sig), uint64(uint32(si.Code)),
+		th.ring.Push(ts, event.Signal, [6]uint64{uint64(sig), uint64(uint32(si.Code)),
 			uint64(uint32(si.Pid())), uint64(si.UID()), si.Addr()}, who)
 	}
 	if t.fatal(th, sig) && !t.procs[th.tgid].snapped {
 		s := si
-		t.snapshot(th, Crash, &s, 0)
+		t.snapshot(th, Crash, &s, 0, ts)
 	}
 	t.resume(th, sig)
 }
@@ -551,12 +553,12 @@ func (t *tracer) history(tgid int) []event.Event {
 
 // snapshot freezes every thread of th's process, collects its state, hands
 // it to cfg.Frozen, and lets the threads go again.
-func (t *tracer) snapshot(th *thread, why Reason, si *Siginfo, exitStatus int) {
+func (t *tracer) snapshot(th *thread, why Reason, si *Siginfo, exitStatus int, mono uint64) {
 	tgid := th.tgid
 	p := t.procs[tgid]
 	p.snapped = true
 	s := &Snapshot{Reason: why, Pid: tgid, TID: th.tid, Signal: si, ExitCode: exitStatus,
-		Mono: t.now(), Wall: time.Now(), Mem: t.memOf(tgid)}
+		Mono: mono, Wall: time.Now(), Mem: t.memOf(tgid)}
 
 	var others []*thread
 	for _, o := range t.threads {

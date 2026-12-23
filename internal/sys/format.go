@@ -151,8 +151,21 @@ func formatPayload(k Arg, v uint64, p *Payload) string {
 	return Quote(p.Data, p.Trunc)
 }
 
+// Kernel-internal restart codes (include/linux/errno.h). A syscall interrupted
+// by a signal returns one of these to the kernel's exit path, which restarts
+// the call; userspace never sees them, but tracers do.
+var restartNames = map[int64]string{512: "ERESTARTSYS", 513: "ERESTARTNOINTR",
+	514: "ERESTARTNOHAND", 515: "ENOIOCTLCMD", 516: "ERESTART_RESTARTBLOCK"}
+
+// Restarted reports whether ret is a kernel-internal "interrupted, will
+// restart" code rather than a real result.
+func Restarted(ret int64) bool { return ret <= -512 && ret >= -516 }
+
 // FormatRet renders a return value.
 func FormatRet(s *Spec, ret int64) string {
+	if Restarted(ret) {
+		return "? " + restartNames[-ret] + " (interrupted by a signal, restarted)"
+	}
 	if IsError(ret) {
 		e := unix.Errno(-ret)
 		name := unix.ErrnoName(e)
@@ -175,14 +188,29 @@ func ErrnoName(ret int64) string {
 	if !IsError(ret) {
 		return ""
 	}
+	if n, ok := restartNames[-ret]; ok {
+		return n
+	}
 	if n := unix.ErrnoName(unix.Errno(-ret)); n != "" {
 		return n
 	}
 	return "E" + strconv.FormatInt(-ret, 10)
 }
 
-// Quote renders bytes as a C-style string literal.
+// Quote renders bytes as a C-style string literal. Mostly-binary data is
+// cut to its first bytes: a page of escapes helps nobody.
 func Quote(b []byte, trunc bool) string {
+	if len(b) > 24 {
+		bin := 0
+		for _, c := range b {
+			if (c < 0x20 && c != '\n' && c != '\t' && c != '\r') || c >= 0x7f {
+				bin++
+			}
+		}
+		if bin*4 > len(b) {
+			b, trunc = b[:16], true
+		}
+	}
 	var sb strings.Builder
 	sb.WriteByte('"')
 	for _, c := range b {

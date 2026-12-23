@@ -9,7 +9,7 @@ import (
 
 // Limits shared with the eBPF recorder.
 const (
-	maxIov  = 8  // iovec entries gathered per call
+	maxIov  = 16 // iovec entries gathered per call (glibc's assert message uses 11)
 	maxArgv = 16 // argv strings gathered per execve
 	maxSock = 128
 )
@@ -71,7 +71,8 @@ func read(mem proc.Mem, c sys.Capture, ptr uint64, args [6]uint64, ret int64, ma
 		return bounded(mem, ptr, n, maxSock)
 	case sys.CapIov:
 		count := int(args[c.Len])
-		if count > maxIov {
+		clamped := count > maxIov
+		if clamped {
 			count = maxIov
 		}
 		total := int64(-1)
@@ -107,6 +108,7 @@ func read(mem proc.Mem, c sys.Capture, ptr uint64, args [6]uint64, ret int64, ma
 			}
 			p.Data = append(p.Data, b...)
 		}
+		p.Trunc = p.Trunc || clamped
 		return p
 	case sys.CapArgv:
 		raw := make([]byte, 8*maxArgv)
