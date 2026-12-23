@@ -1,0 +1,5 @@
+/faultline
+/bin/
+*.test
+*.out
+/testdata/progs/*.bin
