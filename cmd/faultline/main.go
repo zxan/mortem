@@ -34,6 +34,7 @@ Usage:
   faultline attach [flags] PID                   watch a running process; explain how it ends
   faultline watch [flags]                        record every process; report each crash (root)
   faultline show [flags] [REPORT.json]           render a saved report (default: the latest)
+  faultline doctor                               check what works on this machine
   faultline version
 
 Run 'faultline run -h' or 'faultline show -h' for flags.
@@ -55,6 +56,8 @@ func main() {
 		err = cmdWatch(os.Args[2:])
 	case "attach":
 		code, err = cmdAttach(os.Args[2:])
+	case "doctor":
+		err = cmdDoctor()
 	case "version", "--version":
 		fmt.Println("faultline", version)
 	case "-h", "--help", "help":
