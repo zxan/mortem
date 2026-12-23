@@ -71,14 +71,17 @@ same for a program that outlives its deadline, then stops it as
 
 ```
 $ faultline run --timeout 1s ./deadlock
-faultline ▸ ./deadlock (pid 103362) was still running at its timeout
+faultline ▸ ./deadlock (pid 104729) was still running at its timeout
+  2026-12-23 17:07:06.118  at `ret`
+
 ── What happened ─────────────────────────────────────────────────────────────────────
   FAULT   Deadlock: 2 threads each wait for a lock another one holds          inferred
-          thread 103364 (deadlock), in transfer (deadlock.c:15) waits for the lock at
-          0x4030a0, held by thread 103365; thread 103365 (deadlock), in audit
-          (deadlock.c:25) waits for the lock at 0x403060, held by thread 103364. The
+          thread 104730 (deadlock), in transfer (deadlock.c:15) waits for the lock at
+          0x4030a0, held by thread 104731; thread 104731 (deadlock), in audit
+          (deadlock.c:25) waits for the lock at 0x403060, held by thread 104730. The
           owners were read from the locks themselves (glibc mutexes record their
           owner's TID), so the cycle is real; a consistent lock order breaks it.
+ CONTEXT  Thread 104729 (deadlock) is blocked in futex                        observed
 ```
 
 **Watch the whole machine.** `sudo faultline watch` records every process
