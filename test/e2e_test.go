@@ -64,7 +64,13 @@ func compile(t *testing.T, src string, flags ...string) string {
 // run executes faultline on a program and returns its reports and exit code.
 func run(t *testing.T, prog string, extra ...string) ([]*report.Report, int) {
 	t.Helper()
-	args := append([]string{"run", "--format", "json", "--save", filepath.Join(work, "reports")}, extra...)
+	args := []string{"run", "--format", "json", "--save", filepath.Join(work, "reports")}
+	// FAULTLINE_BACKEND=ebpf runs the whole suite against the eBPF recorder
+	// (needs root; see scripts/vmtest.sh).
+	if b := os.Getenv("FAULTLINE_BACKEND"); b != "" {
+		args = append(args, "--backend", b)
+	}
+	args = append(args, extra...)
 	args = append(args, prog)
 	cmd := exec.Command(bin, args...)
 	var stdout, stderr bytes.Buffer
@@ -149,7 +155,7 @@ var scenarios = []scenario{
 	{src: "ebadf.c", code: 139, fault: "segv.null", causes: []string{"cause.unchecked-fd"},
 		match: []string{`openat failed with ENOENT, and its -1 was used`, `0x5, 5 bytes past NULL`}},
 	{src: "closerace.c", code: 139, fault: "segv.null", causes: []string{"cause.use-after-close"},
-		match: []string{`fd 3 was closed by another thread`},
+		match: []string{`fd \d+ was closed by another thread`},
 		check: func(t *testing.T, r *report.Report) {
 			f := find(r, "cause.use-after-close")
 			a, b := r.Events[f.Events[0]], r.Events[f.Events[1]]
@@ -172,7 +178,7 @@ var scenarios = []scenario{
 	{src: "divzero.c", code: 136, fault: "fpe.div", match: []string{`divisor in memory is 0`, `average`}},
 	{src: "exitfail.c", code: 3, fault: "exit", causes: []string{"cause.failed-call"},
 		match: []string{`exit was called from die`, `ECONNREFUSED`, `connect: Connection refused`}},
-	{src: "sigpipe.c", code: 141, fault: "sigpipe", match: []string{`write on fd 4 \(pipe:`}},
+	{src: "sigpipe.c", code: 141, fault: "sigpipe", match: []string{`write on fd \d+ \(pipe:`}},
 	{src: "forkcrash.c", code: 0, fault: "segv.null", causes: []string{"cause.exec"},
 		match: []string{`Failed to execute "/nonexistent/helper"`}},
 	{src: "throw.cpp", code: 134, fault: "abort.exception",

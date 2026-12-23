@@ -48,7 +48,13 @@ const (
 	FTrunc1
 	FFault0 // capture 0 could not be read (bad pointer)
 	FFault1
+	// FRestart: the in-flight syscall was interrupted and will be restarted
+	// (it returned ERESTART* to the kernel); its record continues on re-entry.
+	FRestart
 )
+
+// nrRestartSyscall is restart_syscall(2), how the kernel resumes sleeps.
+var nrRestartSyscall = uint16(sys.Number("restart_syscall"))
 
 // Event is one decoded record.
 type Event struct {

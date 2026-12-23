@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/zxan/faultline/internal/bpfrec"
 	"github.com/zxan/faultline/internal/event"
 	"github.com/zxan/faultline/internal/forensic"
 	"github.com/zxan/faultline/internal/ptrace"
@@ -98,9 +99,10 @@ func cmdRun(args []string) (int, error) {
 	var (
 		out      outputFlags
 		when     = fs.String("report", "fail", "when to report: crash, fail (crash or nonzero exit), always")
-		syscalls = fs.String("syscalls", "default", "syscalls to record: default, all, none, or a list like 'default,+futex,-read'")
-		ring     = fs.Int("ring", 1024, "events kept per thread (power of two)")
-		capture  = fs.Int("capture", 256, "bytes of each payload (paths, buffers) to keep")
+		backend  = fs.String("backend", "auto", "recorder: auto (ebpf when privileged, else ptrace), ebpf, ptrace")
+		syscalls = fs.String("syscalls", "", "syscalls to record: default, all, none, or a list like 'default,+futex,-read' (default: all for ebpf, default for ptrace)")
+		ring     = fs.Int("ring", 0, "events kept per thread, a power of two (default: 512 ebpf, 1024 ptrace)")
+		capture  = fs.Int("capture", 256, "bytes of each payload (paths, buffers) to keep (ptrace; ebpf always keeps 256)")
 		save     = fs.String("save", "", "directory for JSON reports (default: $XDG_STATE_HOME/faultline)")
 		quiet    = fs.Bool("q", false, "do not print the report; only save it")
 	)
@@ -121,7 +123,24 @@ func cmdRun(args []string) (int, error) {
 	if !ok {
 		return 2, fmt.Errorf("bad -report %q", *when)
 	}
-	trace, err := parseSyscalls(*syscalls)
+	useBPF := false
+	switch *backend {
+	case "ebpf":
+		if err := bpfrec.Supported(); err != nil {
+			return 1, fmt.Errorf("ebpf backend: %w", err)
+		}
+		useBPF = true
+	case "auto":
+		useBPF = bpfrec.Supported() == nil
+	case "ptrace":
+	default:
+		return 2, fmt.Errorf("bad -backend %q", *backend)
+	}
+	spec := *syscalls
+	if spec == "" {
+		spec = map[bool]string{true: "all", false: "default"}[useBPF]
+	}
+	trace, err := parseSyscalls(spec)
 	if err != nil {
 		return 2, err
 	}
@@ -129,17 +148,46 @@ func cmdRun(args []string) (int, error) {
 	if err != nil {
 		return 127, err
 	}
-	geo := event.Geometry{Events: *ring, Arena: nextPow2(*ring * 64), MaxCap: *capture}
-	record := trace != nil
-	rec := report.Recorder{Backend: "ptrace", RingEvents: *ring, Syscalls: "none"}
-	if record {
+
+	var geo event.Geometry
+	if useBPF {
+		geo = bpfrec.DefaultGeometry
+		if *ring > 0 {
+			geo.Events = *ring
+			geo.Arena = 8192
+		}
+	} else {
+		n := *ring
+		if n == 0 {
+			n = 1024
+		}
+		geo = event.Geometry{Events: n, Arena: nextPow2(n * 64), MaxCap: *capture}
+	}
+	rec := report.Recorder{Backend: "ptrace", RingEvents: geo.Events, Syscalls: "none"}
+	if trace != nil {
 		rec.Syscalls = forensic.Describe(trace)
 	} else {
 		rec.Backend = "none"
 	}
 	sess := forensic.NewSession(rec)
 	defer sess.Cache.Close()
-	cfg := ptrace.Config{Geometry: geo, Record: record, Trace: trace, Policy: policy, Frozen: sess.Frozen}
+	cfg := ptrace.Config{Geometry: geo, Record: trace != nil, Trace: trace, Policy: policy, Frozen: sess.Frozen}
+	if useBPF && trace != nil {
+		br, err := bpfrec.Load(bpfrec.Options{Geometry: geo, Trace: trace})
+		if err != nil {
+			return 1, err
+		}
+		defer br.Close()
+		sess.Recorder.Backend = "ebpf"
+		cfg.Record = false // ptrace only freezes; the kernel records
+		cfg.Started = br.Track
+		cfg.Frozen = func(snap *ptrace.Snapshot) {
+			if rings, err := br.Rings(snap.Pid); err == nil {
+				snap.Events = event.Merge(rings)
+			}
+			sess.Frozen(snap)
+		}
+	}
 	res, err := ptrace.Run(cfg, append([]string{path}, argv[1:]...), &os.ProcAttr{
 		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}, Env: os.Environ()})
 	if err != nil {

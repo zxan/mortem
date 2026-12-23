@@ -1,3 +1,5 @@
+github.com/cilium/ebpf v0.22.0 h1:v2ktp0roffpMOj2MMf3idtCQZOsAoC4BJbAJN+ke2bY=
+github.com/cilium/ebpf v0.22.0/go.mod h1:CDzZbe2hC5JjlDC+CY3KFCzlYwN4gbxppYM+Z10bQt4=
 github.com/ianlancetaylor/demangle v0.0.0-20261130012334-e0087895d102 h1:KYNwyQf/JLlUi5rWZ+nYhcaQuX88mqMs/RKwpjNFXa0=
 github.com/ianlancetaylor/demangle v0.0.0-20261130012334-e0087895d102/go.mod h1:gx7rwoVhcfuVKG5uya9Hs3Sxj7EIvldVofAWIUtGouw=
 github.com/ulikunitz/xz v0.5.18 h1:N5hrSL8tezzRkkJpxFtrPuyyHI18rRDtjN/lbDhuKT0=

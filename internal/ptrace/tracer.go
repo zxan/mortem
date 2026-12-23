@@ -349,9 +349,10 @@ func (t *tracer) onSeccomp(th *thread) {
 	}
 	s := sys.Lookup(int(si.Nr))
 	ts := t.now()
-	th.ring.Enter(ts, int(si.Nr), si.Args)
-	if caps, ok := capture(t.memOf(th.tgid), s, si.Args, 0, false, t.cfg.Geometry.MaxCap); ok {
-		th.ring.Capture(caps)
+	if th.ring.Enter(ts, int(si.Nr), si.Args) {
+		if caps, ok := capture(t.memOf(th.tgid), s, si.Args, 0, false, t.cfg.Geometry.MaxCap); ok {
+			th.ring.Capture(caps)
+		}
 	}
 	if s.Ret == sys.RVoid {
 		// exit, exit_group, rt_sigreturn: no meaningful return to wait for.

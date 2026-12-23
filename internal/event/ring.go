@@ -16,7 +16,7 @@ import (
 //	    u64 dpos;                  // arena bytes ever written
 //	    u64 enter_dpos;            // dpos when the in-flight syscall entered
 //	    u32 tid, tgid;
-//	    u32 cur;                   // slot of the in-flight syscall, or NoSlot
+//	    u32 cur;                   // 1 + slot of the in-flight syscall; 0 = none
 //	    u32 flags;                 // RingExited
 //	    u64 reserved;
 //	};
@@ -41,8 +41,10 @@ type Geometry struct {
 }
 
 // Slack is the overflow area after the arena that lets a payload written near
-// the end run past it instead of wrapping (which keeps the eBPF writer simple).
-func (g Geometry) Slack() int { return 2 * g.MaxCap }
+// the end run past it instead of wrapping (which keeps the eBPF writer
+// simple). Payloads never exceed 2*MaxCap; the eBPF verifier can only prove
+// 4*MaxCap, because it cannot relate a payload's offset to its length.
+func (g Geometry) Slack() int { return 4 * g.MaxCap }
 
 // Size is the byte size of a ring with this geometry.
 func (g Geometry) Size() int { return HeaderSize + g.Events*RecordSize + g.Arena + g.Slack() }
@@ -93,13 +95,25 @@ func (r *Ring) Written() uint64 { return r.head }
 
 func (r *Ring) slot(i uint64) *record { return &r.ev[i&uint64(r.Geo.Events-1)] }
 
-// Enter records a syscall entry. It stays in flight until Exit.
-func (r *Ring) Enter(ts uint64, nr int, args [6]uint64) {
+// Enter records a syscall entry. It stays in flight until Exit. Restarting
+// an interrupted call continues its record instead.
+func (r *Ring) Enter(ts uint64, nr int, args [6]uint64) bool {
+	if r.cur != NoSlot {
+		if p := &r.ev[r.cur]; p.Flags&FRestart != 0 {
+			if p.Nr == uint16(nr) || uint16(nr) == nrRestartSyscall {
+				p.Flags &^= FRestart
+				return false
+			}
+			p.Flags &^= FRestart | FInflight // a signal handler ran instead
+			p.TSEnd = ts
+		}
+	}
 	r.cur = uint32(r.head & uint64(r.Geo.Events-1))
 	r.enterDpos = r.dpos
 	*r.slot(r.head) = record{TS: ts, Args: args, TID: r.TID, Count: 1, DPos: uint32(r.dpos),
 		Nr: uint16(nr), Kind: Syscall, Flags: FInflight}
 	r.head++
+	return true
 }
 
 // Capture attaches payloads to the in-flight syscall. Both payloads of one
@@ -133,11 +147,22 @@ func (r *Ring) Exit(ts uint64, ret int64) {
 	if r.cur == NoSlot {
 		return
 	}
-	e := &r.ev[r.cur]
+	cur := r.cur
+	e := &r.ev[cur]
+	if sys.Restarted(ret) {
+		e.Ret = ret
+		e.Flags |= FRestart
+		return
+	}
 	r.cur = NoSlot
 	e.TSEnd, e.Ret = ts, ret
 	e.Flags &^= FInflight
 	if r.head < 2 {
+		return
+	}
+	// Fold only if nothing was recorded after this call's entry: a clone's
+	// ThreadStart event lands between its entry and exit.
+	if uint64(cur) != (r.head-1)&uint64(r.Geo.Events-1) {
 		return
 	}
 	p := r.slot(r.head - 2)
@@ -197,7 +222,7 @@ func Parse(g Geometry, b []byte) (*Ring, error) {
 	le := binary.LittleEndian
 	r := NewRing(g, le.Uint32(b[24:]), le.Uint32(b[28:]))
 	r.head, r.dpos, r.enterDpos = le.Uint64(b), le.Uint64(b[8:]), le.Uint64(b[16:])
-	r.cur = le.Uint32(b[32:])
+	r.cur = le.Uint32(b[32:]) - 1 // wire 0 (none, as zero-filled BPF storage starts) maps to NoSlot
 	r.Exited = le.Uint32(b[36:])&RingExited != 0
 	for i := range r.ev {
 		o := b[HeaderSize+i*RecordSize:]

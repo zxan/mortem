@@ -87,7 +87,7 @@ func TestParse(t *testing.T) {
 	var buf bytes.Buffer
 	le := binary.LittleEndian
 	binary.Write(&buf, le, [3]uint64{r.head, r.dpos, r.enterDpos})
-	binary.Write(&buf, le, [4]uint32{r.TID, r.TGID, r.cur, 0})
+	binary.Write(&buf, le, [4]uint32{r.TID, r.TGID, r.cur + 1, 0})
 	binary.Write(&buf, le, uint64(0)) // reserved
 	for _, e := range r.ev {
 		binary.Write(&buf, le, e)
@@ -108,5 +108,31 @@ func TestParse(t *testing.T) {
 		if a[i].Call() != b[i].Call() || a[i].TS != b[i].TS {
 			t.Errorf("event %d: %q vs %q", i, a[i].Call(), b[i].Call())
 		}
+	}
+}
+
+func TestRestart(t *testing.T) {
+	r := NewRing(geo, 1, 1)
+	read := sys.Number("read")
+	r.Enter(100, read, [6]uint64{3})
+	r.Exit(200, -512) // interrupted (ERESTARTSYS)
+	if r.Enter(250, sys.Number("restart_syscall"), [6]uint64{}) {
+		t.Fatal("restart_syscall should continue the interrupted record, not start one")
+	}
+	ev := r.Events()
+	if len(ev) != 1 || ev[0].Flags&FInflight == 0 || ev[0].TS != 100 {
+		t.Fatalf("interrupted read should stay one in-flight record from t=100: %+v", ev)
+	}
+	r.Exit(900, 1)
+	if ev = r.Events(); ev[0].TSEnd != 900 || ev[0].Ret != 1 || ev[0].Flags != 0 {
+		t.Fatalf("restarted read should complete the original record: %+v", ev[0])
+	}
+	// A different syscall after an interruption (a signal handler) closes it.
+	r.Enter(1000, read, [6]uint64{3})
+	r.Exit(1100, -512)
+	r.Enter(1200, sys.Number("write"), [6]uint64{1})
+	ev = r.Events()
+	if ev[1].Flags&FInflight != 0 || !sys.Restarted(ev[1].Ret) || ev[2].Nr != uint16(sys.Number("write")) {
+		t.Fatalf("handler syscall should close the interrupted record: %+v", ev[1:])
 	}
 }
